@@ -29,11 +29,14 @@ DEFAULT_DB_PATH = os.environ.get("DB_PATH", "monitor.db")
 # v10: destinations table + forwardings queue (bot-published -> destination groups).
 # v11: listings.hold_until + listings.duplicate_of (the dedup quarantine).
 # v12: headers table (admin-managed custom-emoji header pool) + listings.header_id.
+# v13: received-listing crash recovery (listings.received_at) + post_counter.
+# v14: forwarder accounts pool (forward_accounts).
+# v15: forwardings.forwarded_by — which forwarder account sent each copy.
 # ---------------------------------------------------------------------------
 # NOTE: user_version reached 11 in production before SCHEMA_VERSION tracked it, so
 # the marker here is deliberately bumped PAST every version that has ever been
 # written to a real database. Never reuse a number a live DB may already carry.
-SCHEMA_VERSION = 14
+SCHEMA_VERSION = 15
 
 # Columns added in schema v1 to an existing (v0) listings table.
 V1_LISTING_COLUMNS = {
@@ -270,6 +273,7 @@ def init_db(db_path: Optional[str] = None) -> None:
                 updated_at TEXT NOT NULL,
                 forwarded_at TEXT,
                 destination_message_id INTEGER,
+                forwarded_by TEXT,
                 UNIQUE(published_chat_id, published_message_id, destination_id)
             );
             """
@@ -678,6 +682,22 @@ def _migrate(conn: sqlite3.Connection) -> None:
     )
     if version < 14:
         cursor.execute("PRAGMA user_version = 14")
+
+    # v15: forwardings.forwarded_by records WHICH forwarder account sent each
+    # forwarded copy (its Telethon session name). SOLD cleanup deletes a copy
+    # with the account that sent it: a group member cannot delete another
+    # account's message, so deleting every copy with the first pool account
+    # left copies behind as soon as the pool had more than one (DEST-ROUTE).
+    # Unconditional + idempotent for the same reason as v12: a live database
+    # was already found carrying a version marker without the matching columns
+    # (MIGRATION-1), so the real schema state decides, not the marker.
+    _v15_fwd_info = cursor.execute("PRAGMA table_info(forwardings)").fetchall()
+    if _v15_fwd_info:
+        _v15_fwd_cols = {r["name"] for r in _v15_fwd_info}
+        if "forwarded_by" not in _v15_fwd_cols:
+            cursor.execute("ALTER TABLE forwardings ADD COLUMN forwarded_by TEXT")
+    if version < 15:
+        cursor.execute("PRAGMA user_version = 15")
 
 # Schema objects the running code depends on. Used by verify_schema() so a
 # diverged database is reported loudly at startup instead of failing later

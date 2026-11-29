@@ -335,8 +335,15 @@ def mark_forwarded(
     forwarding_id: int,
     destination_message_id: Any = None,
     db_path: Optional[str] = None,
+    forwarded_by: Optional[str] = None,
 ) -> None:
-    """Record a successfully forwarded message, storing destination_message_id if provided."""
+    """Record a successfully forwarded message, storing destination_message_id if provided.
+
+    ``forwarded_by`` is the identity of the account that actually sent the copy
+    (its Telethon session name). SOLD cleanup deletes each copy with the account
+    that sent it, because a group member cannot delete another account's
+    message; a row without it falls back to the first pool account.
+    """
     dest_msg_id = None
     real_db_path = db_path
     if isinstance(destination_message_id, int):
@@ -351,20 +358,22 @@ def mark_forwarded(
                 """
                 UPDATE forwardings
                 SET status = 'forwarded', error = NULL, retry_at = NULL,
-                    destination_message_id = ?, forwarded_at = ?, updated_at = ?
+                    destination_message_id = ?, forwarded_at = ?, updated_at = ?,
+                    forwarded_by = COALESCE(?, forwarded_by)
                 WHERE id = ?
                 """,
-                (int(dest_msg_id), now_iso, now_iso, forwarding_id),
+                (int(dest_msg_id), now_iso, now_iso, forwarded_by, forwarding_id),
             )
         else:
             conn.execute(
                 """
                 UPDATE forwardings
                 SET status = 'forwarded', error = NULL, retry_at = NULL,
-                    forwarded_at = ?, updated_at = ?
+                    forwarded_at = ?, updated_at = ?,
+                    forwarded_by = COALESCE(?, forwarded_by)
                 WHERE id = ?
                 """,
-                (now_iso, now_iso, forwarding_id),
+                (now_iso, now_iso, forwarded_by, forwarding_id),
             )
 
 def mark_forward_failed(

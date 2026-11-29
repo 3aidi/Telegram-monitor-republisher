@@ -1297,7 +1297,12 @@ async def _drain_forward_queue(
                 candidate_senders[0], to_peer, expected_post_id
             )
             if already_there is not None:
-                await db.run_async(db.mark_forwarded, fwd_id, already_there)
+                await db.run_async(
+                    db.mark_forwarded,
+                    fwd_id,
+                    already_there,
+                    forwarded_by=admin_bot.forwarder_identity(candidate_senders[0]),
+                )
                 logger.warning(
                     "Forward row #%s (msg %s) was already forwarded before restart "
                     "(msg id %s) — recorded, not re-sent.",
@@ -1351,7 +1356,12 @@ async def _drain_forward_queue(
                     dest_msg_id = getattr(sent_forward[0], "id", None)
                 elif sent_forward is not None:
                     dest_msg_id = getattr(sent_forward, "id", None)
-                await db.run_async(db.mark_forwarded, fwd_id, dest_msg_id)
+                await db.run_async(
+                    db.mark_forwarded,
+                    fwd_id,
+                    dest_msg_id,
+                    forwarded_by=admin_bot.forwarder_identity(sender),
+                )
                 logger.info(
                     "Forwarded bot post #%s (msg %s) to destination %s [%s]",
                     row["listing_id"],
@@ -1379,7 +1389,12 @@ async def _drain_forward_queue(
                     sender, to_peer, expected_post_id
                 )
                 if already_there is not None:
-                    await db.run_async(db.mark_forwarded, fwd_id, already_there)
+                    await db.run_async(
+                        db.mark_forwarded,
+                        fwd_id,
+                        already_there,
+                        forwarded_by=admin_bot.forwarder_identity(sender),
+                    )
                     logger.warning(
                         "Forward to %s reported %r but the message is already there "
                         "(msg id %s) — recorded, not re-sent.",
