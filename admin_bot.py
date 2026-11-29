@@ -13,7 +13,6 @@ from telethon import Button, TelegramClient, events
 from telethon.errors import (
     MessageIdInvalidError,
     MessageNotModifiedError,
-    ReplyMarkupInvalidError,
 )
 from telethon.tl.types import PeerChannel, PeerChat
 
@@ -1472,7 +1471,7 @@ def _destination_label(d: dict) -> str:
 
 
 from core.runtime import (
-    destination_username as _destination_username,
+    destination_username as _destination_username,  # noqa: F401  (re-export used by tests)
     destination_open_url,
     format_destination_health_report,
     leave_destination_chat,
@@ -4582,9 +4581,9 @@ def setup_admin_handlers(bot: TelegramClient) -> None:
             inv_hash = fwd_mgr.parse_invite_hash(text)
             if not inv_hash:
                 await event.reply(
-                    f"⚠️ **Invalid invite link format**.\n\n"
-                    f"Please provide a valid Telegram invite link like `https://t.me/+AbCdEf` or `https://t.me/joinchat/...`.\n"
-                    f"Or tap /destinations to exit.",
+                    "⚠️ **Invalid invite link format**.\n\n"
+                    "Please provide a valid Telegram invite link like `https://t.me/+AbCdEf` or `https://t.me/joinchat/...`.\n"
+                    "Or tap /destinations to exit.",
                     parse_mode="markdown",
                 )
                 return

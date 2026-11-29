@@ -156,14 +156,13 @@ async def main():
             await login_via_qr(client, session_name)
 
         me = await client.get_me()
-        user_id = getattr(me, "id", None)
         username = getattr(me, "username", None)
         first_name = getattr(me, "first_name", "") or ""
         last_name = getattr(me, "last_name", "") or ""
         phone = getattr(me, "phone", None)
         display_name = f"{first_name} {last_name}".strip() or (f"@{username}" if username else phone or session_name)
 
-        account_id = db.add_forward_account(
+        db.add_forward_account(
             session_name=session_name,
             phone=phone,
             username=username,

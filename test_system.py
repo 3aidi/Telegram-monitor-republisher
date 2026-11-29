@@ -5009,14 +5009,22 @@ class TestPhase5Handlers(unittest.TestCase):
         async def _run():
             self._add_destination()
             lid = self._add_listing(status="approved")
-            await self._drain_worker_once(self.user_client)
+            # The order line is rendered from CONTACT_USERNAME, which is empty
+            # unless the deployment sets it. Pin it here so the assertion below
+            # does not depend on the environment the tests happen to run in.
+            old_contact = self.main_mod.CONTACT_USERNAME
+            self.main_mod.CONTACT_USERNAME = "@buyer"
+            try:
+                await self._drain_worker_once(self.user_client)
+            finally:
+                self.main_mod.CONTACT_USERNAME = old_contact
 
             row = db.get_listing_by_id(lid)
             self.assertEqual(row["status"], "published")
             self.assertEqual(len(self.user_client.sent), 1, "exactly one send")
             sent_text = self.user_client.sent[0]["text"]
             self.assertIn("DM", sent_text, "price must surface as DM, never as a number")
-            self.assertIn("Contact", sent_text)
+            self.assertIn("Contact  : @buyer", sent_text)
             self.assertNotRegex(sent_text, r"Price\s*\d",
                                 "the structured price line must never carry a number")
             self.assertEqual(len(self._forward_rows(lid)), 1,
@@ -9093,7 +9101,6 @@ class TestJoinedDestinationGroupMultiAccount(unittest.TestCase):
         import asyncio
         import types
         import services.forwarders_manager as fwd_mgr
-        from telethon.tl.types import Channel
         from telethon.tl.functions.channels import GetFullChannelRequest
         from telethon.tl.functions.messages import ImportChatInviteRequest
 
@@ -9156,7 +9163,6 @@ class TestJoinedDestinationGroupMultiAccount(unittest.TestCase):
     def test_admin_bot_destlink_and_set_invite_link_flow(self):
         """Admin can tap [Set Invite Link], provide invite link, and forwarders auto-join."""
         import asyncio
-        import types
         import admin_bot
         from telethon.tl.functions.messages import ImportChatInviteRequest
 

@@ -4,7 +4,7 @@ import asyncio
 import logging
 import os
 import re
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from telethon import TelegramClient
 from telethon.errors import (
