@@ -6885,6 +6885,51 @@ class MainChannelConfigTests(unittest.TestCase):
         self.assertIsNone(admin_bot.forwarder_identity(_Bare()))
         self.assertIsNone(admin_bot.forwarder_identity(None))
 
+    def test_spawn_background_tracks_and_cancels(self):
+        """TASK-1: tracked background tasks are cancelled on shutdown."""
+        import admin_bot
+
+        async def run():
+            started = asyncio.Event()
+
+            async def sleeper():
+                started.set()
+                await asyncio.sleep(3600)
+
+            task = admin_bot._spawn_background(sleeper())
+            await started.wait()
+            self.assertIn(task, admin_bot._background_tasks)
+            pending = admin_bot.cancel_tracked_background_tasks()
+            self.assertIn(task, pending)
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+            self.assertTrue(task.cancelled())
+
+        try:
+            asyncio.run(run())
+        finally:
+            admin_bot._background_tasks.clear()
+
+    def test_spawn_background_drops_finished_tasks(self):
+        """TASK-1: completed tasks are removed from the tracking set."""
+        import admin_bot
+
+        async def run():
+            async def quick():
+                return 1
+
+            task = admin_bot._spawn_background(quick())
+            await task
+            for _ in range(10):
+                await asyncio.sleep(0)
+            self.assertNotIn(task, admin_bot._background_tasks)
+            self.assertEqual(admin_bot.cancel_tracked_background_tasks(), [])
+
+        try:
+            asyncio.run(run())
+        finally:
+            admin_bot._background_tasks.clear()
+
     def test_health_command(self):
         """/health reports system status, connected clients, and source counts."""
         import admin_bot
