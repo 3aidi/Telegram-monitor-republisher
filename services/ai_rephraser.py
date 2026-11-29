@@ -438,7 +438,7 @@ async def analyze_message(raw_text: str) -> Optional[dict]:
     # the free quota on the same ad twice.
     cache_key = _cache_fingerprint(text) if _ai_cache_ttl_hours > 0 else None
     if cache_key:
-        cached = db.get_ai_cache(cache_key, max_age_hours=_ai_cache_ttl_hours)
+        cached = await asyncio.to_thread(db.get_ai_cache, cache_key, _ai_cache_ttl_hours)
         if cached is not None:
             cached_json, cached_model = cached
             raw_cached = _find_json_object(cached_json)
@@ -478,10 +478,12 @@ async def analyze_message(raw_text: str) -> Optional[dict]:
         # Store on success so identical future listings reuse this result.
         if cache_key:
             try:
-                db.set_ai_cache(
-                    cache_key,
-                    content,
-                    model_name=getattr(response, "model", None) or None,
+                await asyncio.to_thread(
+                    lambda: db.set_ai_cache(
+                        cache_key,
+                        content,
+                        model_name=getattr(response, "model", None) or None,
+                    )
                 )
             except Exception:
                 logger.debug("Could not store AI cache entry", exc_info=True)
