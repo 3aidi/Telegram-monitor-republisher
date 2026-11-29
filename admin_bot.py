@@ -160,6 +160,37 @@ SKIP_DIGEST_MAX_CARDS = 10
 _skip_digest_last_sent = 0.0
 _skip_digest_task: Optional[asyncio.Task] = None
 
+# TASK-1: fire-and-forget jobs (QR-login watchers, destination auto-join runs)
+# keep a strong reference here so the event loop can never drop them early and
+# shutdown can cancel whatever is still running instead of leaking orphans.
+_background_tasks: "set[asyncio.Task]" = set()
+
+
+def _spawn_background(coro) -> asyncio.Task:
+    """Create a tracked background task.
+
+    Unlike a bare ``asyncio.create_task`` the task is referenced by a module
+    set until it finishes, and ``cancel_tracked_background_tasks`` cancels
+    anything still running at shutdown (TASK-1).
+    """
+    task = asyncio.create_task(coro)
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
+    return task
+
+
+def cancel_tracked_background_tasks() -> List[asyncio.Task]:
+    """Cancel every still-running tracked background task.
+
+    Returns the cancelled tasks so the caller (main shutdown) can await them
+    and their cleanup code runs before the clients disconnect (TASK-1).
+    """
+    pending = [t for t in list(_background_tasks) if not t.done()]
+    for t in pending:
+        t.cancel()
+    return pending
+
+
 # Inbox review session: the card currently on screen shows its position as
 # "1/4", "2/4", … where the total is snapshotted when the inbox opens (/pending)
 # and "done" counts cards already shown. Falls back to "N remaining" when a new
@@ -3811,13 +3842,13 @@ def setup_admin_handlers(bot: TelegramClient) -> None:
                         buttons=_home_keyboard(),
                         parse_mode="markdown",
                     )
-                    asyncio.create_task(
+                    _spawn_background(
                         fwd_mgr.auto_join_destinations_for_client(
                             new_cl, bot_client=bot, admin_user_id=ADMIN_USER_ID, user_client=user_client_ref
                         )
                     )
 
-            asyncio.create_task(_watch_qr())
+            _spawn_background(_watch_qr())
             return
 
         if data_str == "fwdjoin:all":
@@ -3833,7 +3864,7 @@ def setup_admin_handlers(bot: TelegramClient) -> None:
             import services.forwarders_manager as fwd_mgr
             for fc in forward_clients_ref:
                 if fc and hasattr(fc, "is_connected") and fc.is_connected():
-                    asyncio.create_task(
+                    _spawn_background(
                         fwd_mgr.auto_join_destinations_for_client(
                             fc,
                             bot_client=event.client,
@@ -4765,7 +4796,7 @@ def setup_admin_handlers(bot: TelegramClient) -> None:
                     buttons=_home_keyboard(),
                     parse_mode="markdown",
                 )
-                asyncio.create_task(
+                _spawn_background(
                     fwd_mgr.auto_join_destinations_for_client(
                         new_cl, bot_client=bot, admin_user_id=ADMIN_USER_ID, user_client=user_client_ref
                     )
@@ -4799,7 +4830,7 @@ def setup_admin_handlers(bot: TelegramClient) -> None:
                     buttons=_home_keyboard(),
                     parse_mode="markdown",
                 )
-                asyncio.create_task(
+                _spawn_background(
                     fwd_mgr.auto_join_destinations_for_client(
                         new_cl, bot_client=bot, admin_user_id=ADMIN_USER_ID, user_client=user_client_ref
                     )
