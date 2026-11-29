@@ -4570,6 +4570,14 @@ def setup_admin_handlers(bot: TelegramClient) -> None:
         prompt_message_id = state.get("prompt_message_id")
         _wizard_state.pop(ADMIN_USER_ID, None)
 
+        # Login codes and 2FA passwords must not stay in the chat history:
+        # delete the message that carried the secret as soon as we have it.
+        if state["step"] in ("add_fwd_code", "add_fwd_password"):
+            try:
+                await event.delete()
+            except Exception:
+                logger.warning("Could not delete the message carrying a login secret", exc_info=True)
+
         if state["step"] == "add":
             await _run_add_supplier_flow(event, text)
             return
