@@ -29,7 +29,6 @@ from telethon.errors import (
     MessageIdInvalidError,
     MessageNotModifiedError,
     PeerIdInvalidError,
-    ReplyMarkupInvalidError,
     UserBannedInChannelError,
     UserKickedError,
     UsernameNotOccupiedError,
@@ -2376,7 +2375,7 @@ async def process_edited_message(
         content_lines = analysis.get("content") or [] if analysis else []
         sanitized_lines, body_ok = parser.prepare_body(content_lines, raw_text)
         rendered_candidate = "\n".join(sanitized_lines)
-        framing_ok = rules.check_buyer_framing(rendered_candidate)
+        rules.check_buyer_framing(rendered_candidate)
         is_blocked = bool((analysis and analysis.get("blocked")) or risky_keyword or cat_blocked)
         intent = (analysis.get("intent") if analysis else None) or (existing.get("intent") or "sell")
         is_listing = bool(analysis and analysis.get("is_listing"))
