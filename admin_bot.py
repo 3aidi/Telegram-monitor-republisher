@@ -226,6 +226,44 @@ def remove_forward_client(client: TelegramClient) -> None:
     forward_client_ref = forward_clients_ref[0] if forward_clients_ref else None
 
 
+def forwarder_identity(client) -> Optional[str]:
+    """Stable identity for a forwarder account: its Telethon session name.
+
+    Recorded on each forwarding row (forwardings.forwarded_by) by the forward
+    worker, so SOLD cleanup can delete a copy with the account that sent it.
+    Returns None when the name cannot be read (mocks, anonymous clients); the
+    caller then falls back to the first pool account.
+    """
+    if client is None:
+        return None
+    try:
+        filename = getattr(getattr(client, "session", None), "filename", None)
+    except Exception:
+        filename = None
+    if filename:
+        name = os.path.splitext(os.path.basename(str(filename)))[0]
+        if name:
+            return name
+    for attr in ("session_name", "name"):
+        try:
+            value = getattr(client, attr, None)
+        except Exception:
+            value = None
+        if isinstance(value, str) and value:
+            return value
+    return None
+
+
+def _forward_client_for_identity(identity: Optional[str]) -> Optional[TelegramClient]:
+    """Return the live forwarder client whose session name is ``identity``."""
+    if not identity:
+        return None
+    for client in list(forward_clients_ref):
+        if client is not None and forwarder_identity(client) == identity:
+            return client
+    return None
+
+
 async def send_approval_prompt(
     bot_client: TelegramClient,
     admin_id: int,
@@ -2338,7 +2376,12 @@ async def _execute_sold(
     # 2. Cancel pending forwardings
     await db.run_async(db.cancel_pending_forwardings_for_listing, actual_id)
 
-    # 3. Delete forwarded messages from destination groups
+    # 3. Delete forwarded messages from destination groups. Each copy goes with
+    #    the SAME forwarder account that sent it (forwardings.forwarded_by):
+    #    a group member cannot delete another account's message, so deleting
+    #    everything with the first pool account left copies behind as soon as
+    #    the pool had more than one (DEST-ROUTE). Rows recorded before v15 have
+    #    no account and fall back to the first connected pool account.
     fwds = await db.run_async(db.get_forwardings_for_listing, actual_id)
     del_sender = forward_client_ref if (forward_client_ref and forward_client_ref.is_connected()) else (
         user_client_ref if (user_client_ref and user_client_ref.is_connected()) else (
@@ -2346,30 +2389,44 @@ async def _execute_sold(
         )
     )
     deleted_count = 0
-    if del_sender:
-        for f in fwds:
-            if f.get("status") == "forwarded":
-                dest_chat = f.get("destination_chat_id")
-                dest_msg_id = f.get("destination_message_id")
-                if dest_chat:
-                    to_peer = db.to_peer_reference(dest_chat)
-                    if not dest_msg_id and hasattr(del_sender, "get_messages"):
-                        try:
-                            msgs = await del_sender.get_messages(to_peer, limit=25)
-                            for m in msgs:
-                                fwd_header = getattr(m, "fwd_from", None)
-                                if fwd_header and getattr(fwd_header, "channel_post", None) == published_msg_id:
-                                    dest_msg_id = getattr(m, "id", None)
-                                    break
-                        except Exception:
-                            pass
-                    if dest_msg_id and hasattr(del_sender, "delete_messages"):
-                        try:
-                            await del_sender.delete_messages(to_peer, [dest_msg_id])
-                            deleted_count += 1
-                            logger.info("Deleted forwarded msg %s from %s for sold post #%s", dest_msg_id, dest_chat, post_num)
-                        except Exception as del_err:
-                            logger.warning("Could not delete forwarded msg %s from %s: %s", dest_msg_id, dest_chat, del_err)
+    for f in fwds:
+        if f.get("status") != "forwarded":
+            continue
+        dest_chat = f.get("destination_chat_id")
+        dest_msg_id = f.get("destination_message_id")
+        if not dest_chat:
+            continue
+        row_sender = _forward_client_for_identity(f.get("forwarded_by"))
+        if row_sender is not None and not getattr(row_sender, "is_connected", lambda: False)():
+            row_sender = None
+        if row_sender is None:
+            row_sender = del_sender
+        if row_sender is None:
+            logger.warning(
+                "No forwarder account available to delete the copy in %s for sold post #%s (sent by %r)",
+                dest_chat,
+                post_num,
+                f.get("forwarded_by"),
+            )
+            continue
+        to_peer = db.to_peer_reference(dest_chat)
+        if not dest_msg_id and hasattr(row_sender, "get_messages"):
+            try:
+                msgs = await row_sender.get_messages(to_peer, limit=25)
+                for m in msgs:
+                    fwd_header = getattr(m, "fwd_from", None)
+                    if fwd_header and getattr(fwd_header, "channel_post", None) == published_msg_id:
+                        dest_msg_id = getattr(m, "id", None)
+                        break
+            except Exception:
+                pass
+        if dest_msg_id and hasattr(row_sender, "delete_messages"):
+            try:
+                await row_sender.delete_messages(to_peer, [dest_msg_id])
+                deleted_count += 1
+                logger.info("Deleted forwarded msg %s from %s for sold post #%s", dest_msg_id, dest_chat, post_num)
+            except Exception as del_err:
+                logger.warning("Could not delete forwarded msg %s from %s: %s", dest_msg_id, dest_chat, del_err)
 
     # 4. Mark listing as sold in DB & audit log
     await db.run_async(db.mark_listing_sold, actual_id)
