@@ -7003,6 +7003,49 @@ class MainChannelConfigTests(unittest.TestCase):
             db.get_last_source_message_id(sid, db_path=self._test_db), 555
         )
 
+    def test_wizard_unresolved_confirm_accepts_typed_correction(self):
+        """WIZ-1: typing a corrected reference during 'Add anyway?' retries the flow."""
+        import admin_bot
+
+        admin_bot._wizard_state[admin_bot.ADMIN_USER_ID] = {
+            "step": "add_confirm_unresolved", "raw": "@bad_name",
+        }
+        calls = []
+
+        async def fake_flow(event, text, fwd=None):
+            calls.append(text)
+
+        class FakeEvent:
+            sender_id = admin_bot.ADMIN_USER_ID
+            text = "@corrected_name"
+            message = None
+            async def reply(self, *a, **kw):
+                pass
+            async def delete(self):
+                pass
+
+        orig = admin_bot._run_add_supplier_flow
+        admin_bot._run_add_supplier_flow = fake_flow
+        try:
+            # handle_wizard_input is nested inside setup_admin_handlers; exercise
+            # the dispatch through a captured handler.
+            captured = {}
+            class FakeBot:
+                def on(self, *a, **kw):
+                    def deco(fn):
+                        captured[fn.__name__] = fn
+                        return fn
+                    return deco
+                def add_event_handler(self, fn, *a, **kw):
+                    captured[fn.__name__] = fn
+            admin_bot.setup_admin_handlers(FakeBot())
+            asyncio.run(captured["handle_wizard_input"](FakeEvent()))
+            self.assertEqual(calls, ["@corrected_name"])
+            self.assertNotIn(admin_bot.ADMIN_USER_ID, admin_bot._wizard_state)
+        finally:
+            admin_bot._run_add_supplier_flow = orig
+            admin_bot._wizard_state.clear()
+
     def test_health_command(self):
         """/health reports system status, connected clients, and source counts."""
         import admin_bot
