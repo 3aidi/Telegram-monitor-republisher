@@ -491,6 +491,15 @@ def _runtime_health_suffix() -> str:
 # the admin reviews and publishes everything. Approvals drain the queue worker.
 MANUAL_MODE = "--manual" in sys.argv
 
+# BACKFILL-1: optional startup sweep re-ingesting supplier messages that
+# arrived after each supplier's high-water mark (downtime / dropped-handler
+# recovery, per docs/ONBOARDING.md). Off unless BACKFILL_ON_START=1.
+BACKFILL_ON_START = os.environ.get("BACKFILL_ON_START", "") == "1"
+try:
+    BACKFILL_MAX_PER_SUPPLIER = int(os.environ.get("BACKFILL_MAX_PER_SUPPLIER", "200") or 200)
+except (TypeError, ValueError):
+    BACKFILL_MAX_PER_SUPPLIER = 200
+
 # Parse source channels list from comma-separated string
 SOURCE_CHANNELS_RAW = os.environ.get("SOURCE_CHANNELS", "")
 SOURCE_CHANNELS = [
@@ -1762,6 +1771,57 @@ async def process_supplier_message(
     finally:
         _mark_activity()
         _release_processing_lock(supplier["id"], source_msg_id, entry)
+
+
+async def run_backfill(
+    client: TelegramClient,
+    bot_client: Optional[TelegramClient] = None,
+    limit_per_supplier: int = BACKFILL_MAX_PER_SUPPLIER,
+) -> Dict[str, int]:
+    """Re-ingest supplier messages newer than each supplier's high-water mark.
+
+    Recovery for the INGEST-1 gap (downtime, a dropped handler, a crashed
+    worker): missed messages are fetched with ``min_id=<high-water mark>`` and
+    run through the exact same entry point as live events. Re-ingestion is
+    safe: listings are UNIQUE on (supplier_id, source_message_id), so anything
+    already recorded is skipped by the existing dedup, and only messages NEWER
+    than the mark are touched, so retention-purged history is never
+    re-published (BACKFILL-1).
+    """
+    summary = {"suppliers": 0, "fetched": 0, "errors": 0}
+    suppliers = await db.run_async(db.list_suppliers, True)
+    for supplier in suppliers:
+        source_ref = supplier.get("channel_id") or supplier.get("channel_username")
+        if not source_ref:
+            continue
+        summary["suppliers"] += 1
+        hwm = await db.run_async(db.get_last_source_message_id, supplier["id"])
+        try:
+            missed = await client.get_messages(
+                source_ref, min_id=hwm, limit=limit_per_supplier
+            )
+        except Exception as exc:
+            summary["errors"] += 1
+            logger.warning(
+                "Backfill: could not fetch history for %s: %s",
+                _supplier_label(supplier),
+                exc,
+            )
+            continue
+        if not missed:
+            continue
+        if not isinstance(missed, list):
+            missed = [missed]
+        for msg in reversed(missed):  # oldest first, matching live arrival order
+            await process_supplier_message(client, bot_client, supplier, msg)
+            summary["fetched"] += 1
+        logger.info(
+            "Backfill: %s -> %s message(s) newer than #%s re-ingested",
+            _supplier_label(supplier),
+            len(missed),
+            hwm,
+        )
+    return summary
 
 
 async def _process_supplier_message(
@@ -3440,6 +3500,15 @@ async def main() -> None:
             await _evaluate_listing(user_client, bot_client, stale)
     except Exception as exc:
         logger.warning("Startup crash recovery sweep failed: %s", exc)
+
+    # BACKFILL-1: optional startup recovery sweep for supplier messages missed
+    # while the monitor was down (docs/ONBOARDING.md documents BACKFILL_ON_START).
+    if BACKFILL_ON_START and not MANUAL_MODE:
+        try:
+            backfill_summary = await run_backfill(user_client, bot_client)
+            logger.info("Startup backfill finished: %s", backfill_summary)
+        except Exception:
+            logger.exception("Startup backfill sweep failed")
 
     # Cascading Forwarder Accounts Pool (DEST-ROUTE): Telethon sessions
     # whose job is forwarding posts to destination groups.
