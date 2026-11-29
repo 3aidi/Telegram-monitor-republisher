@@ -2768,8 +2768,8 @@ def setup_admin_handlers(bot: TelegramClient) -> None:
             await event.reply("⚠️ Sequence number must be at least 1.", buttons=_home_keyboard())
             return
         val = target - 1
-        db.set_setting("post_counter", str(val))
-        db.set_setting("post_seq", str(val))
+        await db.run_async(db.set_setting, "post_counter", str(val))
+        await db.run_async(db.set_setting, "post_seq", str(val))
         await db.run_async(db.record_audit, "set_seq", None, actor_id=event.sender_id, detail=f"Next post set to #{target} (counter={val})")
         await event.reply(
             f"✅ **Sequence Updated**\n\nNext published post will be **#{target}**.",
