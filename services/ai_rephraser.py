@@ -267,7 +267,7 @@ def init_groq(api_key: Optional[str] = None) -> bool:
     global _client, _api_key, _semaphore
     global _model_name, _temperature, _max_tokens, _timeout, _max_retries, _max_concurrency
     global _openrouter_api_key, _openrouter_model, _openrouter_timeout, _ai_cache_ttl_hours
-    global _openrouter_next_attempt_ts, _model_resolution_failed
+    global _openrouter_next_attempt_ts, _model_resolution_failed, _openrouter_cooldown_seconds
     _model_name = os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b").strip() or "openai/gpt-oss-120b"
     _raw_temp = float(os.environ.get("GROQ_TEMPERATURE", "0.1") or 0.1)
     if _raw_temp > 0.3:
