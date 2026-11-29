@@ -4685,6 +4685,17 @@ def setup_admin_handlers(bot: TelegramClient) -> None:
             await _run_add_supplier_flow(event, text)
             return
 
+        # WIZ-1: while the "Add anyway?" confirmation is up, a typed reply is the
+        # admin correcting the reference — retry the resolution with it instead
+        # of swallowing the message and dropping the wizard silently.
+        if state["step"] == "add_confirm_unresolved":
+            await _run_add_supplier_flow(event, text)
+            return
+
+        if state["step"] == "adddest_confirm_unresolved":
+            await _run_add_destination_flow(event, text)
+            return
+
         if state["step"] == "dest_set_link":
             did = state.get("dest_id")
             dest_name = state.get("dest_name", "Destination")
