@@ -49,7 +49,7 @@ V1_LISTING_COLUMNS = {
     "fingerprint": "TEXT",
 }
 
-_SOURCE_HWM_PREFIX = "hwm:"
+_SOURCE_HWM_PREFIX = "src_hwm:"
 
 async def run_async(func: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
     """Run a blocking DB call off the event loop (the one async-DB idiom).
