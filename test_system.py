@@ -6930,6 +6930,28 @@ class MainChannelConfigTests(unittest.TestCase):
         finally:
             admin_bot._background_tasks.clear()
 
+    def test_esc_md_escapes_markdown_metacharacters(self):
+        """MD-1: dynamic names are escaped before entering Markdown messages."""
+        import admin_bot
+
+        self.assertEqual(admin_bot._esc_md("a_b*c[d]`e\\f"), "a\\_b\\*c\\[d]\\`e\\\\f")
+        self.assertEqual(admin_bot._esc_md(None), "")
+        self.assertEqual(admin_bot._esc_md("@plain"), "@plain")
+
+    def test_skip_notification_escapes_supplier_name(self):
+        """MD-1: a display name with Markdown characters stays literal in the card."""
+        import admin_bot
+
+        text, buttons = admin_bot._skip_notification({
+            "skip_id": 1,
+            "reason": "no_content",
+            "listing_id": 5,
+            "channel_username": None,
+            "display_name": "Weird_Name [x]",
+            "message_id": 9,
+        })
+        self.assertIn("Weird\\_Name \\[x]", text)
+
     def test_health_command(self):
         """/health reports system status, connected clients, and source counts."""
         import admin_bot
