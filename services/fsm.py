@@ -1,5 +1,6 @@
 """Finite State Machine and session persistence services."""
 
+import asyncio
 import json
 from typing import Any
 
@@ -54,12 +55,39 @@ class PersistentDict(dict):
         self._loaded = False
         self._sync_enabled = True
 
-    def _persist_key(self, key: Any, value: Any) -> None:
-        if self._sync_enabled:
+    @staticmethod
+    def _db_call(func: Any, *args: Any) -> None:
+        """Run a SQLite call without ever blocking the event loop.
+
+        The wizard/session dict is written from inside async handlers, and a
+        synchronous write can stall on SQLite's single writer lock and freeze
+        every other task (ASYNC-1). Inside a loop the call is handed to the
+        thread pool; outside one (startup, scripts, tests) it runs inline so
+        the write is visible immediately.
+        """
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+        if loop is None:
             try:
-                db.set_setting(f"{self._prefix}{key}", json.dumps(value))
+                func(*args)
             except Exception:
                 pass
+            return
+        try:
+            loop.create_task(db.run_async(func, *args))
+        except Exception:
+            pass
+
+    def _persist_key(self, key: Any, value: Any) -> None:
+        if not self._sync_enabled:
+            return
+        try:
+            payload = json.dumps(value)
+        except Exception:
+            return
+        self._db_call(db.set_setting, f"{self._prefix}{key}", payload)
 
     def _ensure_loaded(self) -> None:
         if self._loaded:
@@ -109,29 +137,20 @@ class PersistentDict(dict):
         self._ensure_loaded()
         super().__delitem__(key)
         if self._sync_enabled:
-            try:
-                db.delete_setting(f"{self._prefix}{key}")
-            except Exception:
-                pass
+            self._db_call(db.delete_setting, f"{self._prefix}{key}")
 
     def pop(self, key: Any, *args: Any) -> Any:
         self._ensure_loaded()
         res = super().pop(key, *args)
         if self._sync_enabled:
-            try:
-                db.delete_setting(f"{self._prefix}{key}")
-            except Exception:
-                pass
+            self._db_call(db.delete_setting, f"{self._prefix}{key}")
         return res
 
     def clear(self) -> None:
         self._ensure_loaded()
         super().clear()
         if self._sync_enabled:
-            try:
-                db.delete_settings_prefix(self._prefix)
-            except Exception:
-                pass
+            self._db_call(db.delete_settings_prefix, self._prefix)
 
     def update(self, *args: Any, **kwargs: Any) -> None:
         self._ensure_loaded()
