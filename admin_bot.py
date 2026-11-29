@@ -345,7 +345,7 @@ async def send_approval_prompt(
 
     text = texts.REVIEW_CARD.format(
         header=header,
-        source=_pretty_source(listing.get("supplier_username"), listing.get("supplier_display_name")),
+        source=_esc_md(_pretty_source(listing.get("supplier_username"), listing.get("supplier_display_name"))),
         platform=platform_display,
         price=price_info,
         content=content_section,
@@ -383,9 +383,9 @@ async def send_review_notification(
 ) -> None:
     """Notification-only card alerting admin that an unclassified message was routed to the manual review queue."""
     listing_id = listing["id"]
-    src = _pretty_source(
+    src = _esc_md(_pretty_source(
         listing.get("supplier_username"), listing.get("supplier_display_name")
-    )
+    ))
     src_disp = src if src and src != "?" else "Unknown"
     platform = (listing.get("platform_name") or listing.get("game_name") or "—").title()
     review_reason = listing.get("_review_reason") or "unclassified"
@@ -473,7 +473,7 @@ async def send_published_alert(
     platform = (listing.get("platform_name") or listing.get("game_name") or "")[:60]
     post_disp = texts.PUBLISHED_POST.format(n=post_number) if post_number is not None else texts.PUBLISHED_LISTING.format(id=listing_id)
     platform_disp = platform.title() if platform else texts.PLATFORM_UNKNOWN
-    src = _pretty_source(listing.get("supplier_username"), listing.get("supplier_display_name"))
+    src = _esc_md(_pretty_source(listing.get("supplier_username"), listing.get("supplier_display_name")))
 
     raw = (listing.get("clean_text") or listing.get("raw_text") or "").strip()
     if raw:
@@ -561,7 +561,7 @@ def _skip_notification(k: dict) -> Tuple[str, List[List[object]]]:
     Re-review button (and a source-link button when the supplier's channel
     resolves to a t.me URL) so it is actionable without being a big card.
     """
-    src = _pretty_source(k.get("channel_username"), k.get("display_name")) or "?"
+    src = _esc_md(_pretty_source(k.get("channel_username"), k.get("display_name"))) or "?"
     listing_part = f" — Listing #{k['listing_id']}" if k.get("listing_id") else ""
     reason = k.get("reason", "unknown")
     text = (
@@ -639,9 +639,9 @@ async def send_skipped_alert(
             return
         dropped = sorted(suppressed + [listing_id])
         dropped_text = " ".join(f"#{i}" for i in dropped if i is not None)
-        src = _pretty_source(
+        src = _esc_md(_pretty_source(
             listing.get("supplier_username"), listing.get("supplier_display_name")
-        )
+        ))
         text = texts.DUP_BURST.format(
             winner=winner_id,
             source=src,
@@ -667,9 +667,9 @@ async def send_skipped_alert(
     else:
         label = _SKIP_REASON_LABELS.get(reason, reason)
         human_desc = _HUMAN_SKIP_REASONS.get(reason, label.replace("_", " ").title())
-        src = _pretty_source(
+        src = _esc_md(_pretty_source(
             listing.get("supplier_username"), listing.get("supplier_display_name")
-        )
+        ))
         src_disp = src if src and src != "?" else "Unknown"
         lid_disp = f"#{listing_id}" if listing_id else "N/A"
         platform = (listing.get("platform_name") or listing.get("game_name") or "—").title()
@@ -1183,6 +1183,21 @@ _drafts: Dict[int, str] = PersistentDict(prefix="draft:")
 _last_deleted_header: Optional[dict] = None
 
 
+def _esc_md(text: Optional[str]) -> str:
+    """Escape legacy-Markdown metacharacters in a dynamic value (MD-1).
+
+    Supplier display names, channel titles and usernames are user-controlled
+    and routinely contain _ * [ ` characters. Interpolated raw into a message
+    sent with parse_mode='markdown' they create unintended entities or make
+    Telegram reject the card, and the notification is lost. Use this on names
+    bound for message TEXT only; button labels do not parse Markdown.
+    """
+    out = str(text or "")
+    for ch in ("\\", "_", "*", "[", "`"):
+        out = out.replace(ch, "\\" + ch)
+    return out
+
+
 def _pretty_source(username: Optional[str], display_name: Optional[str] = None) -> str:
     """Friendly source label for admin messages.
 
@@ -1287,7 +1302,7 @@ async def _edit_supplier_menu(event, s: dict) -> None:
     """Render the supplier detail menu (used by the detail view and after toggle)."""
     sid = s["id"]
     icon = _source_status_icon(s)
-    handle = _pretty_source(s.get("channel_username"), s.get("display_name"))
+    handle = _esc_md(_pretty_source(s.get("channel_username"), s.get("display_name")))
     toggle_label = texts.BTN_PAUSE_ITEM if s["active"] else texts.BTN_RESUME_ITEM
     if not s.get("channel_id"):
         status_line = texts.SOURCE_UNRESOLVED
@@ -2087,7 +2102,7 @@ def _status_report_text() -> str:
 
     supplier_lines = []
     for s in stats["supplier_breakdown"]:
-        handle = _pretty_source(s.get("channel_username"), s.get("supplier_display_name"))
+        handle = _esc_md(_pretty_source(s.get("channel_username"), s.get("supplier_display_name")))
         supplier_lines.append(
             texts.STATUS_SUPPLIER_LINE.format(
                 name=handle,
@@ -2310,7 +2325,7 @@ def _post_card(post: dict) -> Tuple[str, List[List[object]]]:
     screen's 'Search Post' button)."""
     post_number = post.get("post_number")
     platform = (post.get("platform_name") or post.get("game_name") or "?").title()
-    supplier = _pretty_source(post.get("supplier_username"), post.get("supplier_display_name"))
+    supplier = _esc_md(_pretty_source(post.get("supplier_username"), post.get("supplier_display_name")))
     if not supplier or supplier == "?":
         supplier = f"channel {post.get('supplier_channel_id')}"
     lines = texts.POST_CARD.format(
@@ -3469,7 +3484,7 @@ def setup_admin_handlers(bot: TelegramClient) -> None:
             if not s:
                 await event.answer(texts.SOURCE_NOT_FOUND, alert=True)
                 return
-            handle = _pretty_source(s.get("channel_username"), s.get("display_name"))
+            handle = _esc_md(_pretty_source(s.get("channel_username"), s.get("display_name")))
             await _message_delete_send(
                 event,
                 texts.SOURCE_DELETE_ASK.format(name=handle),
@@ -3503,7 +3518,7 @@ def setup_admin_handlers(bot: TelegramClient) -> None:
             try:
                 await event.client.send_message(
                     ADMIN_USER_ID,
-                    texts.SOURCE_DELETED.format(name=_pretty_source(s.get('channel_username'), s.get('display_name'))),
+                    texts.SOURCE_DELETED.format(name=_esc_md(_pretty_source(s.get('channel_username'), s.get('display_name')))),
                     parse_mode="markdown",
                 )
             except Exception:
@@ -4083,7 +4098,7 @@ def setup_admin_handlers(bot: TelegramClient) -> None:
                     ADMIN_USER_ID,
                     texts.PREVIEW_FULL.format(
                         id=listing_id,
-                        source=_pretty_source(listing.get('supplier_username'), listing.get('supplier_display_name')),
+                        source=_esc_md(_pretty_source(listing.get('supplier_username'), listing.get('supplier_display_name'))),
                         status=listing['status'],
                         text=preview_text,
                     ),
