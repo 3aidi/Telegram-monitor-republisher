@@ -6952,6 +6952,57 @@ class MainChannelConfigTests(unittest.TestCase):
         })
         self.assertIn("Weird\\_Name \\[x]", text)
 
+    def test_backfill_reingests_only_after_high_water_mark(self):
+        """BACKFILL-1: the sweep fetches min_id=<high-water mark>, oldest first."""
+        import main as main_mod
+        from unittest import mock
+
+        sid = db.add_supplier("@bf_src", channel_id=-100914, db_path=self._test_db)
+        db.insert_listing(
+            sid, 100, "Game", None, "published", "x", "x", db_path=self._test_db,
+        )
+
+        class FakeMsg:
+            def __init__(self, mid):
+                self.id = mid
+
+        class FakeClient:
+            def __init__(self):
+                self.calls = []
+            async def get_messages(self, ref, min_id=0, limit=None):
+                self.calls.append({"ref": ref, "min_id": min_id, "limit": limit})
+                return [FakeMsg(102), FakeMsg(101)]  # newest first, like Telethon
+
+        seen = []
+
+        async def fake_process(client, bot_client, supplier, msg):
+            seen.append(msg.id)
+
+        client = FakeClient()
+        with mock.patch.object(main_mod, "process_supplier_message", fake_process):
+            summary = asyncio.run(main_mod.run_backfill(client))
+        self.assertEqual(client.calls[0]["min_id"], 100)
+        self.assertEqual(seen, [101, 102])
+        self.assertEqual(summary["fetched"], 2)
+        self.assertEqual(summary["errors"], 0)
+
+    def test_purge_high_water_mark_survives_retention(self):
+        """BACKFILL-1: the purge-saved high-water mark is actually read back.
+
+        Regression: purge_expired_data wrote src_hwm:<id> while the reader
+        consulted hwm:<id>, so the mark was lost and a backfill after retention
+        would have re-ingested (and re-published) purged history.
+        """
+        sid = db.add_supplier("@hwm_src", channel_id=-100915, db_path=self._test_db)
+        db.insert_listing(
+            sid, 555, "Game", None, "published", "x", "x", db_path=self._test_db,
+        )
+        db.purge_expired_data(0, db_path=self._test_db)
+        self.assertIsNone(db.get_listing_by_source(sid, 555, db_path=self._test_db))
+        self.assertEqual(
+            db.get_last_source_message_id(sid, db_path=self._test_db), 555
+        )
+
     def test_health_command(self):
         """/health reports system status, connected clients, and source counts."""
         import admin_bot
