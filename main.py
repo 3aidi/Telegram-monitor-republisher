@@ -542,11 +542,47 @@ ai_logger.addHandler(file_handler)
 # shim -> interpreter pair as a duplicate.
 _INSTANCE_MUTEX_NAME = "AidikycTeleMonitorRepublisher_1"
 _instance_mutex_handle = None
+_INSTANCE_LOCK_FILE = ".monitor.lock"
+
+
+def _arm_posix_instance_guard() -> None:
+    """Take an exclusive flock on a lock file (the production Linux host)."""
+    global _instance_mutex_handle
+    import fcntl
+
+    lock_path = os.path.join(os.path.dirname(os.path.abspath(LOG_FILE)), _INSTANCE_LOCK_FILE)
+    handle = open(lock_path, "a+")
+    try:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        logger.error(
+            "Another monitor instance already holds %s. "
+            "This duplicate launch will exit to avoid double-processing.",
+            lock_path,
+        )
+        raise SystemExit(1)
+    handle.seek(0)
+    handle.truncate()
+    handle.write(str(os.getpid()))
+    handle.flush()
+    # The fd must stay open for the life of the process: closing it drops the
+    # lock, so it is intentionally never closed and lives on the module.
+    _instance_mutex_handle = handle
+    logger.info("Single-instance guard armed (%s).", lock_path)
 
 
 def arm_single_instance_guard() -> None:
     """Exit immediately if another real bot instance is already running."""
     global _instance_mutex_handle
+    if os.name != "nt":
+        try:
+            _arm_posix_instance_guard()
+        except SystemExit:
+            raise
+        except (ImportError, AttributeError, OSError):
+            logger.warning("Single-instance guard unavailable; continuing without it.")
+        return
     try:
         import ctypes
 
