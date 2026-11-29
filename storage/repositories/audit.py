@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 
 from .base import (
+    _SOURCE_HWM_PREFIX,
     db_session,
     is_numeric_identifier,
     normalize_channel_id,
@@ -461,9 +462,6 @@ _RETENTION_INFLIGHT_LISTING_STATUSES = (
     "approved",
     "claimed",
 )
-# app_settings key prefix for the per-supplier backfill high-water mark.
-_SOURCE_HWM_PREFIX = "src_hwm:"
-
 def purge_expired_data(
     max_age_hours: float, db_path: Optional[str] = None
 ) -> Dict[str, int]:
