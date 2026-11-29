@@ -3658,6 +3658,15 @@ async def main() -> None:
         for task in (health_task, resolve_task, rephrase_task):
             if task is not None:
                 pending_tasks.append(task)
+        # SHUT-2 / TASK-1: the skip-digest worker and the admin bot's tracked
+        # fire-and-forget jobs (QR-login watchers, destination auto-join runs)
+        # are cancelled here too; without this they outlived the monitor and
+        # kept the disconnected bot client busy as orphan tasks.
+        digest_task = getattr(admin_bot, "_skip_digest_task", None)
+        if digest_task is not None:
+            digest_task.cancel()
+            pending_tasks.append(digest_task)
+        pending_tasks.extend(admin_bot.cancel_tracked_background_tasks())
         try:
             await asyncio.gather(*pending_tasks, return_exceptions=True)
         except Exception:
