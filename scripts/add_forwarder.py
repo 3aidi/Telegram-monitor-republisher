@@ -27,6 +27,8 @@ from telethon.errors import (
 import qrcode
 
 import db
+from core.config import enforce_process_umask, secure_file_permissions
+from services.forwarders_manager import next_forward_session_name, normalize_phone_number
 
 
 def create_client(session_name: str, api_id: int, api_hash: str) -> TelegramClient:
@@ -46,18 +48,9 @@ def prompt_phone() -> str:
     print("\nEnter phone number (+1234567890):")
     while True:
         raw = input("Phone: ").strip()
-        clean = re.sub(r"[^\d+]", "", raw)
-        if clean.startswith("00"):
-            clean = "+" + clean[2:]
-        elif clean.startswith("0"):
-            print("❌ Phone number cannot start with '0'. Include country code (e.g. +1...).")
-            continue
-        elif not clean.startswith("+"):
-            clean = "+" + clean
-
-        digits = re.sub(r"\D", "", clean)
-        if len(digits) < 7:
-            print("❌ Phone number too short.")
+        valid, err_msg, clean = normalize_phone_number(raw)
+        if not valid or not clean:
+            print(f"❌ {err_msg}")
             continue
         return clean
 
@@ -68,6 +61,7 @@ async def login_via_qr(client: TelegramClient, session_name: str):
     img = qrcode.make(qr.url)
     qr_path = os.path.abspath("qr_login.png")
     img.save(qr_path)
+    secure_file_permissions(qr_path)
 
     print(f"Opening QR code image on screen: {qr_path}")
     try:
@@ -80,16 +74,18 @@ async def login_via_qr(client: TelegramClient, session_name: str):
     print("Waiting for scan...")
 
     try:
-        await qr.wait(timeout=120.0)
-    except SessionPasswordNeededError:
-        print("\n🔒 2FA password required.")
-        pwd = getpass.getpass("Enter 2FA password: ")
-        await client.sign_in(password=pwd.strip())
-
-    try:
-        os.remove(qr_path)
-    except Exception:
-        pass
+        try:
+            await qr.wait(timeout=120.0)
+        except SessionPasswordNeededError:
+            print("\n🔒 2FA password required.")
+            pwd = getpass.getpass("Enter 2FA password: ")
+            await client.sign_in(password=pwd.strip())
+    finally:
+        try:
+            if os.path.exists(qr_path):
+                os.remove(qr_path)
+        except Exception:
+            pass
 
 
 async def login_via_phone(client: TelegramClient, session_name: str):
@@ -110,6 +106,7 @@ async def login_via_phone(client: TelegramClient, session_name: str):
 
 
 async def main():
+    enforce_process_umask()
     load_dotenv()
     db.init_db()
 
@@ -127,17 +124,7 @@ async def main():
         sys.exit(1)
 
     # Determine unique session name
-    existing_accounts = db.list_forward_accounts()
-    existing_sessions = {a["session_name"] for a in existing_accounts}
-
-    counter = 1
-    session_name = f"forward_session_{counter}"
-    while (
-        session_name in existing_sessions
-        or os.path.exists(f"{session_name}.session")
-    ):
-        counter += 1
-        session_name = f"forward_session_{counter}"
+    session_name = next_forward_session_name()
 
     print("\n" + "=" * 45)
     print("  Add Telegram Forwarder Account")
@@ -148,6 +135,7 @@ async def main():
 
     client = create_client(session_name, api_id, api_hash)
     await client.connect()
+    secure_file_permissions(f"{session_name}.session")
 
     try:
         if choice == "2":

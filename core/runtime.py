@@ -6,6 +6,7 @@ preventing circular imports between main.py and admin_bot.py.
 
 import asyncio
 import collections
+import html
 import logging
 import re
 import time
@@ -42,9 +43,9 @@ def destination_health_handle(chat_ref: Any) -> str:
     if ref.startswith("@"):
         url = destination_open_url(ref)
         if url:
-            return f'<a href="{url}">{ref}</a>'
-        return ref
-    return f"id {ref}"
+            return f'<a href="{html.escape(url, quote=True)}">{html.escape(ref)}</a>'
+        return html.escape(ref)
+    return f"id {html.escape(ref)}"
 
 
 def format_destination_health_report(rows: list) -> str:
@@ -70,7 +71,10 @@ def format_destination_health_report(rows: list) -> str:
         shown_dead = sorted_dead[:15]
         for r in shown_dead:
             handle = destination_health_handle(r["chat_id"])
-            last = (r.get("last_error") or "unknown error").split(" (caused by")[0][:90]
+            last = html.escape(
+                (r.get("last_error") or "unknown error").split(" (caused by")[0][:90],
+                quote=False,
+            )
             lines.append(
                 f"• {handle}\n"
                 f"   {r['failures']}/{r['attempts']} failed · {r['fail_pct']:.0f}%\n"
@@ -239,6 +243,35 @@ async def check_can_write_to_destination(client: Any, entity: Any) -> Tuple[bool
 # ---------------------------------------------------------------------------
 # Telegram Error Alerting Handler (wctse design pattern)
 # ---------------------------------------------------------------------------
+_SECRET_REDACT_RE = re.compile(
+    r"(Bearer\s+)\S+|"
+    r'((?:api[_-]?key|bot_token|token|password|secret|hash)["\s:=]+)\S+|'
+    r"\b\d{8,11}:AA[A-Za-z0-9_-]{30,}\b|"
+    r"\bgsk_[A-Za-z0-9]{20,}\b|"
+    r"\bsk-or-v1-[A-Za-z0-9]{20,}\b",
+    re.IGNORECASE,
+)
+
+
+def redact_secrets(text: str) -> str:
+    """Redact credentials, bearer tokens, bot tokens, and API keys from log text."""
+    return _SECRET_REDACT_RE.sub(r"\1\2[REDACTED]", text)
+
+
+class SecretRedactingFilter(logging.Filter):
+    """Logging filter that scrubs credentials before log records hit disk."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            rendered = record.getMessage()
+            if _SECRET_REDACT_RE.search(rendered):
+                record.msg = redact_secrets(rendered)
+                record.args = ()
+        except Exception:
+            pass
+        return True
+
+
 class TelegramErrorHandler(logging.Handler):
     """Logging handler that dispatches ERROR+ log records directly to ADMIN_USER_ID.
 
@@ -252,11 +285,7 @@ class TelegramErrorHandler(logging.Handler):
 
     MAX_PER_MINUTE = 5
     WINDOW_SECONDS = 60.0
-    _REDACT_PATTERNS = re.compile(
-        r"(Bearer\s+)\S+|"
-        r'((?:api[_-]?key|bot_token|token|password|secret|hash)["\s:=]+)\S+',
-        re.IGNORECASE,
-    )
+    _REDACT_PATTERNS = _SECRET_REDACT_RE
 
     def __init__(self, bot_client: Any, admin_chat_id: int):
         super().__init__(level=logging.ERROR)
@@ -267,7 +296,7 @@ class TelegramErrorHandler(logging.Handler):
         self._suppressed_total: int = 0
 
     def _redact(self, text: str) -> str:
-        return self._REDACT_PATTERNS.sub(r"\1\2[REDACTED]", text)
+        return redact_secrets(text)
 
     def emit(self, record: logging.LogRecord) -> None:
         # Prevent recursion if Telethon, asyncio, or transport logs an error
@@ -303,7 +332,8 @@ class TelegramErrorHandler(logging.Handler):
         self._seen.clear()
         self._seen[msg_key] = 0
 
-        alert_text = f"🚨 <b>Application Error Alert</b>\n<code>{redacted[:1200]}</code>"
+        escaped = html.escape(redacted[:1200], quote=False)
+        alert_text = f"🚨 <b>Application Error Alert</b>\n<code>{escaped}</code>"
         if suppressed > 0:
             alert_text += f"\n\n<i>(+{suppressed} similar error(s) silenced)</i>"
 

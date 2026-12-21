@@ -4,6 +4,7 @@ import asyncio
 import logging
 import os
 import re
+import sys
 import time
 from datetime import datetime, timezone
 from typing import Dict, List, Optional, Tuple
@@ -20,6 +21,7 @@ import db
 import parser
 import publish_guard
 import texts
+from core.config import enforce_process_umask, secure_file_permissions
 
 load_dotenv()
 
@@ -35,6 +37,9 @@ CONTACT_USERNAME = os.environ.get("CONTACT_USERNAME", "")
 
 def sync_dest_channel_to_env(channel: str, env_path: Optional[str] = None) -> bool:
     """Update or append DEST_CHANNEL in .env file if it exists."""
+    clean_channel = str(channel or "").replace("\r", "").replace("\n", "").strip()
+    if not clean_channel:
+        return False
     if env_path is None:
         if getattr(db, "DEFAULT_DB_PATH", "monitor.db") != "monitor.db":
             return False
@@ -48,12 +53,12 @@ def sync_dest_channel_to_env(channel: str, env_path: Optional[str] = None) -> bo
         new_lines = []
         for line in lines:
             if re.match(r"^\s*DEST_CHANNEL\s*=", line):
-                new_lines.append(f"DEST_CHANNEL={channel}\n")
+                new_lines.append(f"DEST_CHANNEL={clean_channel}\n")
                 found = True
             else:
                 new_lines.append(line)
         if not found:
-            new_lines.append(f"\nDEST_CHANNEL={channel}\n")
+            new_lines.append(f"\nDEST_CHANNEL={clean_channel}\n")
         with open(env_path, "w", encoding="utf-8") as f:
             f.writelines(new_lines)
         return True
@@ -68,6 +73,18 @@ def get_dest_channel() -> str:
     return DEST_CHANNEL or db.get_dest_channel() or os.environ.get("DEST_CHANNEL", "")
 
 
+def _get_main_module():
+    """Return the live main orchestrator module without re-importing __main__."""
+    mod = sys.modules.get("main")
+    if mod is not None:
+        return mod
+    main_cand = sys.modules.get("__main__")
+    if main_cand is not None and hasattr(main_cand, "forward_clients_pool"):
+        return main_cand
+    import main as main_mod
+    return main_mod
+
+
 def set_dest_channel(channel: str, update_db: bool = True) -> str:
     """Update main destination channel in-memory, in db, and in .env."""
     global DEST_CHANNEL
@@ -79,12 +96,10 @@ def set_dest_channel(channel: str, update_db: bool = True) -> str:
             db.set_dest_channel(clean)
         except Exception as e:
             logger.warning("Could not persist destination channel to db: %s", e)
-    try:
-        import main as main_mod
-        if getattr(main_mod, "DEST_CHANNEL", None) != clean:
-            main_mod.DEST_CHANNEL = clean
-    except Exception:
-        pass
+    for cand in (sys.modules.get("main"), sys.modules.get("__main__")):
+        if cand is not None and hasattr(cand, "forward_clients_pool"):
+            if getattr(cand, "DEST_CHANNEL", None) != clean:
+                cand.DEST_CHANNEL = clean
     sync_dest_channel_to_env(clean)
     return clean
 
@@ -508,27 +523,8 @@ async def send_published_alert(
 
 
 async def _header_emoji_for_listing(listing_id: int) -> list:
-    """The listing's custom-emoji header as ``[(alt, document_id), ...]``.
-
-    Delegates to db.resolve_header_for_listing, which draws one at random from
-    the admin's pool the FIRST time a listing is rendered and pins it to the
-    listing. That is what makes a preview trustworthy: /preview, the 👁️ button
-    and the eventual publish all resolve to the same header. Returns [] while no
-    header is configured, which renders the post with no header line.
-
-    A first call performs a DB write (the pin), so it runs through
-    db.run_async like every other write from async code (db.py ASYNC-1).
-    """
-    def _resolve() -> list:
-        header_id = db.resolve_header_for_listing(listing_id)
-        if header_id is None:
-            return []
-        header = db.get_header(header_id)
-        if not header:
-            return []
-        return [(part["alt"], part["doc_id"]) for part in header["emoji"]]
-
-    return await db.run_async(_resolve)
+    """The listing's custom-emoji header as ``[(alt, document_id), ...]``."""
+    return (await db.run_async(db.resolve_header_emoji_for_listing, listing_id))[1]
 
 
 async def _build_preview_text(listing: dict) -> str:
@@ -859,20 +855,7 @@ HEADER_EMOJI_COUNT = 3
 # tests, so an entry removed here would otherwise be invisible to them.
 # Keep in sync with the NewMessage handlers: listing a command here that has no
 # handler leaves a dead entry in Telegram's menu.
-BOT_MENU = [
-    ("status", " Today's stats report"),
-    ("pending", "Pending approval listings"),
-    ("skipall", "Skip all pending listings"),
-    ("skipped", "Recently skipped messages"),
-    ("sources", " Manage monitored sources"),
-    ("published", "Published posts & channel links"),
-    ("headers", " Manage the custom-emoji WTB headers"),
-    ("setchannel", "Change or view main destination channel"),
-    ("desthealth", "Destination channels health check & clean"),
-    ("forwarders", " Manage forwarding accounts pool"),
-    ("post", " Look up a post by its number: /post 12"),
-    ("help", " Show buttons and shortcuts"),
-]
+BOT_MENU = texts.BOT_MENU
 
 
 def _custom_emoji_spans(message) -> List[Dict[str, object]]:
@@ -1277,7 +1260,10 @@ def _supplier_ref_from_text(text: str) -> Tuple[Optional[str], Optional[int]]:
         ref = m.group(1)
     if ref.lstrip("-").isdigit():
         return str(int(ref)), int(ref)
-    return ref.lstrip("@").lower(), None
+    candidate = ref.lstrip("@").lower()
+    if not re.fullmatch(r"[a-z0-9_]{1,64}", candidate):
+        return None, None
+    return candidate, None
 
 
 def _source_status_icon(s: dict) -> str:
@@ -1555,7 +1541,7 @@ def _destination_label(d: dict) -> str:
 
 
 from core.runtime import (
-    destination_username as _destination_username,  # noqa: F401  (re-export used by tests)
+    destination_username as _destination_username,  # noqa: F401
     destination_open_url,
     format_destination_health_report,
     leave_destination_chat,
@@ -2429,11 +2415,27 @@ async def _execute_sold(
     #    the pool had more than one (DEST-ROUTE). Rows recorded before v15 have
     #    no account and fall back to the first connected pool account.
     fwds = await db.run_async(db.get_forwardings_for_listing, actual_id)
-    del_sender = forward_client_ref if (forward_client_ref and forward_client_ref.is_connected()) else (
-        user_client_ref if (user_client_ref and user_client_ref.is_connected()) else (
-            event.client if hasattr(event, "client") else None
-        )
-    )
+    del_senders: List[TelegramClient] = []
+    for fc in list(forward_clients_ref):
+        if fc and hasattr(fc, "is_connected") and fc.is_connected() and fc not in del_senders:
+            del_senders.append(fc)
+    if (
+        forward_client_ref
+        and hasattr(forward_client_ref, "is_connected")
+        and forward_client_ref.is_connected()
+        and forward_client_ref not in del_senders
+    ):
+        del_senders.append(forward_client_ref)
+    if (
+        user_client_ref
+        and hasattr(user_client_ref, "is_connected")
+        and user_client_ref.is_connected()
+        and user_client_ref not in del_senders
+    ):
+        del_senders.append(user_client_ref)
+    if hasattr(event, "client") and event.client and event.client not in del_senders:
+        del_senders.append(event.client)
+
     deleted_count = 0
     for f in fwds:
         if f.get("status") != "forwarded":
@@ -2446,7 +2448,7 @@ async def _execute_sold(
         if row_sender is not None and not getattr(row_sender, "is_connected", lambda: False)():
             row_sender = None
         if row_sender is None:
-            row_sender = del_sender
+            row_sender = del_senders[0] if del_senders else None
         if row_sender is None:
             logger.warning(
                 "No forwarder account available to delete the copy in %s for sold post #%s (sent by %r)",
@@ -2466,13 +2468,32 @@ async def _execute_sold(
                         break
             except Exception:
                 pass
-        if dest_msg_id and hasattr(row_sender, "delete_messages"):
-            try:
-                await row_sender.delete_messages(to_peer, [dest_msg_id])
-                deleted_count += 1
-                logger.info("Deleted forwarded msg %s from %s for sold post #%s", dest_msg_id, dest_chat, post_num)
-            except Exception as del_err:
-                logger.warning("Could not delete forwarded msg %s from %s: %s", dest_msg_id, dest_chat, del_err)
+        if dest_msg_id:
+            # The account that sent the copy goes first; if it cannot delete
+            # (not author / no rights), fail over across the rest of the pool.
+            candidates = [row_sender] + [c for c in del_senders if c is not row_sender]
+            deleted_this = False
+            last_del_err = None
+            for cand in candidates:
+                if not hasattr(cand, "delete_messages"):
+                    continue
+                try:
+                    res = await cand.delete_messages(to_peer, [dest_msg_id])
+                    pts_count = (
+                        getattr(res[0], "pts_count", None)
+                        if isinstance(res, (list, tuple)) and res
+                        else getattr(res, "pts_count", None)
+                    )
+                    if pts_count == 0 and len(candidates) > 1:
+                        continue
+                    deleted_count += 1
+                    deleted_this = True
+                    logger.info("Deleted forwarded msg %s from %s for sold post #%s", dest_msg_id, dest_chat, post_num)
+                    break
+                except Exception as del_err:
+                    last_del_err = del_err
+            if not deleted_this and last_del_err is not None:
+                logger.warning("Could not delete forwarded msg %s from %s: %s", dest_msg_id, dest_chat, last_del_err)
 
     # 4. Mark listing as sold in DB & audit log
     await db.run_async(db.mark_listing_sold, actual_id)
@@ -2497,8 +2518,32 @@ async def _execute_sold(
         await event.client.send_message(ADMIN_USER_ID, done_text, parse_mode="markdown")
 
 
+async def _activate_authenticated_forwarder(bot: TelegramClient) -> Optional[str]:
+    """Save newly authenticated forwarder, register listeners/pool, and start auto-join."""
+    import services.forwarders_manager as fwd_mgr
+
+    acct = await fwd_mgr.save_and_activate_account(ADMIN_USER_ID)
+    if not acct:
+        return None
+    new_cl = acct["client"]
+    add_forward_client(new_cl)
+    main_mod = _get_main_module()
+    if hasattr(main_mod, "forward_clients_pool") and new_cl not in main_mod.forward_clients_pool:
+        main_mod.forward_clients_pool.append(new_cl)
+    if hasattr(main_mod, "attach_forward_client_listeners"):
+        main_mod.attach_forward_client_listeners(new_cl, bot)
+    _spawn_background(
+        fwd_mgr.auto_join_destinations_for_client(
+            new_cl, bot_client=bot, admin_user_id=ADMIN_USER_ID, user_client=user_client_ref
+        )
+    )
+    return acct.get("display_name") or acct.get("phone")
+
+
 def setup_admin_handlers(bot: TelegramClient) -> None:
     """Register command and callback handlers for the admin bot."""
+
+    _unauth_reply_ts: Dict[int, float] = {}
 
     async def check_admin(event) -> bool:
         if event.sender_id != ADMIN_USER_ID:
@@ -2507,10 +2552,14 @@ def setup_admin_handlers(bot: TelegramClient) -> None:
                 event.sender_id,
                 ADMIN_USER_ID,
             )
-            await event.reply(
-                texts.ACCESS_DENIED.format(user_id=event.sender_id)
-            )
-            return False
+            now = time.monotonic()
+            last = _unauth_reply_ts.get(event.sender_id, 0.0)
+            if now - last >= 60.0:
+                if len(_unauth_reply_ts) > 500:
+                    _unauth_reply_ts.clear()
+                _unauth_reply_ts[event.sender_id] = now
+                await event.reply(texts.ACCESS_DENIED)
+            raise events.StopPropagation
         return True
 
     @bot.on(events.NewMessage(pattern=r"^(?:/start|/help|/home|/menu|🏠 Home|❓ Help)"))
@@ -2625,7 +2674,7 @@ def setup_admin_handlers(bot: TelegramClient) -> None:
     async def handle_destinations(event):
         if not await check_admin(event):
             return
-        destinations = db.get_destination_health()
+        destinations = await db.run_async(db.get_destination_health)
         await event.reply(
             _destinations_menu_text(destinations),
             buttons=_destinations_buttons(destinations),
@@ -2644,7 +2693,7 @@ def setup_admin_handlers(bot: TelegramClient) -> None:
             )
             return
         status_msg = await event.reply(texts.SYNC_SCANNING)
-        import main as main_mod
+        main_mod = _get_main_module()
         try:
             added = await main_mod.sync_destinations_from_forward_client(cl, bot)
             if added:
@@ -2873,7 +2922,13 @@ def setup_admin_handlers(bot: TelegramClient) -> None:
         val = target - 1
         await db.run_async(db.set_setting, "post_counter", str(val))
         await db.run_async(db.set_setting, "post_seq", str(val))
-        await db.run_async(db.record_audit, "set_seq", None, actor_id=event.sender_id, detail=f"Next post set to #{target} (counter={val})")
+        await db.run_async(
+            db.record_audit,
+            "set_seq",
+            None,
+            actor_id=event.sender_id,
+            detail=f"Next post set to #{target} (counter={val})",
+        )
         await event.reply(
             f"✅ **Sequence Updated**\n\nNext published post will be **#{target}**.",
             buttons=_home_keyboard(),
@@ -3188,7 +3243,7 @@ def setup_admin_handlers(bot: TelegramClient) -> None:
             return
 
         if data_str == "menu:destinations":
-            destinations = db.get_destination_health()
+            destinations = await db.run_async(db.get_destination_health)
             text = _destinations_menu_text(destinations)
             await _message_delete_send(
                 event, text, buttons=_destinations_buttons(destinations), parse_mode=None
@@ -3397,7 +3452,7 @@ def setup_admin_handlers(bot: TelegramClient) -> None:
         destpage_match = re.match(r"^dest:page:(-?\d+)$", data_str)
         if destpage_match:
             raw_page = int(destpage_match.group(1))
-            destinations = db.get_destination_health()
+            destinations = await db.run_async(db.get_destination_health)
             start, _, _, _, _ = _page_window(len(destinations), raw_page, page_size=_DEST_PAGE_SIZE)
             page = start // _DEST_PAGE_SIZE
             await _message_delete_send(
@@ -3667,7 +3722,7 @@ def setup_admin_handlers(bot: TelegramClient) -> None:
                 )
             except Exception:
                 pass
-            destinations = db.get_destination_health()
+            destinations = await db.run_async(db.get_destination_health)
             await event.client.send_message(
                 ADMIN_USER_ID,
                 _destinations_menu_text(destinations),
@@ -3841,33 +3896,25 @@ def setup_admin_handlers(bot: TelegramClient) -> None:
                             ],
                         )
                     return
-                acct = await fwd_mgr.save_and_activate_account(ADMIN_USER_ID)
-                if acct:
-                    new_cl = acct["client"]
-                    add_forward_client(new_cl)
-                    import main as main_mod
-                    if hasattr(main_mod, "forward_clients_pool") and new_cl not in main_mod.forward_clients_pool:
-                        main_mod.forward_clients_pool.append(new_cl)
-                    if hasattr(main_mod, "attach_forward_client_listeners"):
-                        main_mod.attach_forward_client_listeners(new_cl, bot)
-                    disp = acct.get("display_name") or acct.get("phone")
+                disp = await _activate_authenticated_forwarder(bot)
+                if disp:
                     await event.client.send_message(
                         ADMIN_USER_ID,
                         f"✅ Added forwarder: **{disp}**",
                         buttons=_home_keyboard(),
                         parse_mode="markdown",
                     )
-                    _spawn_background(
-                        fwd_mgr.auto_join_destinations_for_client(
-                            new_cl, bot_client=bot, admin_user_id=ADMIN_USER_ID, user_client=user_client_ref
-                        )
-                    )
 
             _spawn_background(_watch_qr())
             return
 
         if data_str == "fwdjoin:all":
-            if not forward_clients_ref:
+            conn_fcs = [
+                fc
+                for fc in forward_clients_ref
+                if fc and hasattr(fc, "is_connected") and fc.is_connected()
+            ]
+            if not conn_fcs:
                 await event.answer("No connected forwarder accounts available.", alert=True)
                 return
             await event.answer("🔄 Starting destination sync across all accounts...", alert=True)
@@ -3877,17 +3924,17 @@ def setup_admin_handlers(bot: TelegramClient) -> None:
                 parse_mode="markdown",
             )
             import services.forwarders_manager as fwd_mgr
-            for fc in forward_clients_ref:
-                if fc and hasattr(fc, "is_connected") and fc.is_connected():
-                    _spawn_background(
-                        fwd_mgr.auto_join_destinations_for_client(
-                            fc,
-                            bot_client=event.client,
-                            admin_user_id=ADMIN_USER_ID,
-                            status_message=status_msg,
-                            user_client=user_client_ref,
-                        )
+            shared_status = status_msg if len(conn_fcs) == 1 else None
+            for fc in conn_fcs:
+                _spawn_background(
+                    fwd_mgr.auto_join_destinations_for_client(
+                        fc,
+                        bot_client=event.client,
+                        admin_user_id=ADMIN_USER_ID,
+                        status_message=shared_status,
+                        user_client=user_client_ref,
                     )
+                )
             return
 
         fwddel_match = re.match(r"^fwddel:(\d+)$", data_str)
@@ -3924,7 +3971,7 @@ def setup_admin_handlers(bot: TelegramClient) -> None:
                             fn = os.path.splitext(os.path.basename(str(cl.session.filename or "")))[0]
                             if fn == s_name:
                                 remove_forward_client(cl)
-                                import main as main_mod
+                                main_mod = _get_main_module()
                                 if hasattr(main_mod, "forward_clients_pool") and cl in main_mod.forward_clients_pool:
                                     main_mod.forward_clients_pool.remove(cl)
                                 await cl.disconnect()
@@ -4807,25 +4854,12 @@ def setup_admin_handlers(bot: TelegramClient) -> None:
                 _wizard_state[ADMIN_USER_ID] = {"step": "add_fwd_code"}
                 return
 
-            acct_data = await fwd_mgr.save_and_activate_account(ADMIN_USER_ID)
-            if acct_data:
-                new_cl = acct_data["client"]
-                add_forward_client(new_cl)
-                import main as main_mod
-                if hasattr(main_mod, "forward_clients_pool") and new_cl not in main_mod.forward_clients_pool:
-                    main_mod.forward_clients_pool.append(new_cl)
-                if hasattr(main_mod, "attach_forward_client_listeners"):
-                    main_mod.attach_forward_client_listeners(new_cl, bot)
-                disp = acct_data.get("display_name") or acct_data.get("phone")
+            disp = await _activate_authenticated_forwarder(bot)
+            if disp:
                 await wait_msg.edit(
                     f"✅ Added forwarder: **{disp}**",
                     buttons=_home_keyboard(),
                     parse_mode="markdown",
-                )
-                _spawn_background(
-                    fwd_mgr.auto_join_destinations_for_client(
-                        new_cl, bot_client=bot, admin_user_id=ADMIN_USER_ID, user_client=user_client_ref
-                    )
                 )
             return
 
@@ -4841,25 +4875,12 @@ def setup_admin_handlers(bot: TelegramClient) -> None:
                 _wizard_state[ADMIN_USER_ID] = {"step": "add_fwd_password"}
                 return
 
-            acct_data = await fwd_mgr.save_and_activate_account(ADMIN_USER_ID)
-            if acct_data:
-                new_cl = acct_data["client"]
-                add_forward_client(new_cl)
-                import main as main_mod
-                if hasattr(main_mod, "forward_clients_pool") and new_cl not in main_mod.forward_clients_pool:
-                    main_mod.forward_clients_pool.append(new_cl)
-                if hasattr(main_mod, "attach_forward_client_listeners"):
-                    main_mod.attach_forward_client_listeners(new_cl, bot)
-                disp = acct_data.get("display_name") or acct_data.get("phone")
+            disp = await _activate_authenticated_forwarder(bot)
+            if disp:
                 await wait_msg.edit(
                     f"✅ Added forwarder: **{disp}**",
                     buttons=_home_keyboard(),
                     parse_mode="markdown",
-                )
-                _spawn_background(
-                    fwd_mgr.auto_join_destinations_for_client(
-                        new_cl, bot_client=bot, admin_user_id=ADMIN_USER_ID, user_client=user_client_ref
-                    )
                 )
             return
 
@@ -4943,6 +4964,7 @@ async def create_admin_bot_client() -> TelegramClient:
     `python admin_bot.py` standalone entry point was removed: without a user
     client its approve taps could only queue listings, never publish them.
     """
+    enforce_process_umask()
     db.init_db()
     if not BOT_TOKEN:
         raise ValueError("BOT_TOKEN is required in .env for admin bot")
@@ -4951,6 +4973,7 @@ async def create_admin_bot_client() -> TelegramClient:
 
     bot = TelegramClient("admin_bot_session", API_ID, API_HASH)
     await bot.start(bot_token=BOT_TOKEN)
+    secure_file_permissions("admin_bot_session.session")
     setup_admin_handlers(bot)
 
     # Register command menu with Telegram so it appears in the Menu button

@@ -10,6 +10,9 @@ import logging
 import os
 import sys
 import time
+
+if __name__ == "__main__":
+    sys.modules.setdefault("main", sys.modules[__name__])
 from datetime import datetime, timedelta, timezone
 from logging.handlers import RotatingFileHandler
 from typing import Any, Dict, List, Optional, Tuple
@@ -57,30 +60,19 @@ BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
 def get_dest_channel() -> str:
     """Return the currently configured main destination channel."""
     global DEST_CHANNEL
-    return DEST_CHANNEL or db.get_dest_channel() or os.environ.get("DEST_CHANNEL", "")
+    return (
+        DEST_CHANNEL
+        or getattr(admin_bot, "DEST_CHANNEL", "")
+        or db.get_dest_channel()
+        or os.environ.get("DEST_CHANNEL", "")
+    )
 
 
 def set_dest_channel(channel: str, update_db: bool = True) -> str:
     """Update main destination channel in-memory, in db, and in .env."""
     global DEST_CHANNEL
-    clean = str(channel).strip()
+    clean = admin_bot.set_dest_channel(channel, update_db=update_db)
     DEST_CHANNEL = clean
-    os.environ["DEST_CHANNEL"] = clean
-    if update_db:
-        try:
-            db.set_dest_channel(clean)
-        except Exception as e:
-            logger.warning("Could not persist destination channel to db: %s", e)
-    try:
-        import admin_bot as _ab
-        if getattr(_ab, "DEST_CHANNEL", None) != clean:
-            _ab.DEST_CHANNEL = clean
-    except Exception:
-        pass
-    try:
-        admin_bot.sync_dest_channel_to_env(clean)
-    except Exception:
-        pass
     return clean
 
 ADMIN_USER_ID = int(os.environ.get("ADMIN_USER_ID", "0") or 0)
@@ -409,7 +401,9 @@ async def _alert_stuck_workers(bot_client: Optional[TelegramClient]) -> None:
             logger.exception("Could not send stuck-worker alert for %s", name)
 
 
+from core.config import enforce_process_umask, secure_file_permissions
 from core.runtime import (
+    SecretRedactingFilter,
     format_destination_health_report as _format_destination_health_report,
     leave_destination_chat,
     check_can_write_to_destination,
@@ -514,6 +508,7 @@ LOG_FILE = "monitor.log"
 # ---------------------------------------------------------------------------
 logger = logging.getLogger("monitor")
 logger.setLevel(logging.INFO)
+logger.handlers = []
 
 formatter = logging.Formatter("%(asctime)s | %(levelname)-7s | %(name)s | %(message)s")
 
@@ -525,6 +520,8 @@ file_handler = RotatingFileHandler(
     LOG_FILE, maxBytes=5 * 1024 * 1024, backupCount=5, encoding="utf-8"
 )
 file_handler.setFormatter(formatter)
+file_handler.addFilter(SecretRedactingFilter())
+secure_file_permissions(LOG_FILE)
 logger.addHandler(file_handler)
 
 # Route admin_bot logs to file and console (also fixes the admin_bot INFO level)
@@ -1030,26 +1027,43 @@ async def header_emoji_for_listing(listing_id: int) -> list:
 
 
 async def resolve_listing_header(listing_id: int) -> Tuple[Optional[int], list]:
-    """Resolve this listing's header once, returning ``(header_id, emoji)``.
+    """Resolve this listing's header once, returning ``(header_id, emoji)``."""
+    return await db.run_async(db.resolve_header_emoji_for_listing, listing_id)
 
-    ``header_id`` is what gets persisted so the choice is reproducible; ``emoji``
-    is the ``[(alt, document_id), ...]`` the formatter needs. Either is None/empty
-    when no header is configured.
 
-    Callers that both persist and render (the evaluate path) use this so the pick
-    happens exactly once; callers that only render (stale-claim recovery, admin
-    preview/approve) use header_emoji_for_listing.
-    """
-    def _resolve() -> Tuple[Optional[int], list]:
-        header_id = db.resolve_header_for_listing(listing_id)
-        if header_id is None:
-            return None, []
-        header = db.get_header(header_id)
-        if not header:
-            return None, []
-        return header_id, [(p["alt"], p["doc_id"]) for p in header["emoji"]]
-
-    return await db.run_async(_resolve)
+async def _handle_unclaimed_auto_publish(
+    listing_id: int,
+    supplier_id: Optional[int],
+    source_msg_id: Optional[int],
+    raw_text: str,
+    unclaimed_log_msg: str,
+) -> None:
+    """Record duplicate-twin skip or log warning when `claim_listing_for_publish` returns False."""
+    race_twin = await db.run_async(
+        db.get_earlier_duplicate_twin, listing_id, DEDUP_HOURS
+    )
+    if race_twin:
+        await db.run_async(db.mark_duplicate_of, listing_id, race_twin)
+        await db.run_async(
+            db.log_skip,
+            supplier_id,
+            source_msg_id,
+            filters.REASON_DUPLICATE,
+            raw_text,
+        )
+        await db.run_async(
+            db.record_audit,
+            filters.REASON_DUPLICATE,
+            listing_id,
+            detail=f"race duplicate of #{race_twin}",
+        )
+        logger.info(
+            "Listing #%s is a race duplicate of #%s; marked skipped_duplicate.",
+            listing_id,
+            race_twin,
+        )
+    else:
+        logger.warning(unclaimed_log_msg, listing_id)
 
 
 async def publish_to_destination(
@@ -1071,7 +1085,7 @@ async def publish_to_destination(
     await publish_guard.throttle()
     delay = 3
     last_error = "unknown error"
-    dest_peer = db.to_peer_reference(DEST_CHANNEL)
+    dest_peer = db.to_peer_reference(get_dest_channel())
     for attempt in range(1, PUBLISH_MAX_RETRIES + 1):
         try:
             sent = await client.send_message(dest_peer, text, formatting_entities=entities)
@@ -1208,10 +1222,11 @@ async def enqueue_destination_forwardings(
     listing_id: int, published_msg_id: int
 ) -> int:
     """Persist one pending forward for every ACTIVE destination."""
-    if not DEST_CHANNEL:
+    dest_chan = get_dest_channel()
+    if not dest_chan:
         return 0
     enqueued = await db.run_async(
-        db.queue_forwarding, listing_id, DEST_CHANNEL, published_msg_id
+        db.queue_forwarding, listing_id, dest_chan, published_msg_id
     )
     wake_forward_worker()
     return enqueued
@@ -2144,34 +2159,13 @@ async def _evaluate_listing(
                     )
                 return
             else:
-                race_twin = await db.run_async(
-                    db.get_earlier_duplicate_twin, listing_id, DEDUP_HOURS
+                await _handle_unclaimed_auto_publish(
+                    listing_id,
+                    supplier_id,
+                    source_msg_id,
+                    raw_text,
+                    "Listing #%s deterministic fallback could not be claimed for publish; skipping.",
                 )
-                if race_twin:
-                    await db.run_async(db.mark_duplicate_of, listing_id, race_twin)
-                    await db.run_async(
-                        db.log_skip,
-                        supplier_id,
-                        source_msg_id,
-                        filters.REASON_DUPLICATE,
-                        raw_text,
-                    )
-                    await db.run_async(
-                        db.record_audit,
-                        filters.REASON_DUPLICATE,
-                        listing_id,
-                        detail=f"race duplicate of #{race_twin}",
-                    )
-                    logger.info(
-                        "Listing #%s is a race duplicate of #%s; marked skipped_duplicate.",
-                        listing_id,
-                        race_twin,
-                    )
-                else:
-                    logger.warning(
-                        "Listing #%s deterministic fallback could not be claimed for publish; skipping.",
-                        listing_id,
-                    )
                 return
 
         # Fallback could not auto-publish: route to pending_approval with proper category
@@ -2302,34 +2296,13 @@ async def _evaluate_listing(
             db.claim_listing_for_publish, listing_id, post_number
         )
         if not claimed:
-            race_twin = await db.run_async(
-                db.get_earlier_duplicate_twin, listing_id, DEDUP_HOURS
+            await _handle_unclaimed_auto_publish(
+                listing_id,
+                supplier_id,
+                source_msg_id,
+                raw_text,
+                "Listing #%s could not be claimed for publish (already claimed or published); skipping.",
             )
-            if race_twin:
-                await db.run_async(db.mark_duplicate_of, listing_id, race_twin)
-                await db.run_async(
-                    db.log_skip,
-                    supplier_id,
-                    source_msg_id,
-                    filters.REASON_DUPLICATE,
-                    raw_text,
-                )
-                await db.run_async(
-                    db.record_audit,
-                    filters.REASON_DUPLICATE,
-                    listing_id,
-                    detail=f"race duplicate of #{race_twin}",
-                )
-                logger.info(
-                    "Listing #%s is a race duplicate of #%s; marked skipped_duplicate.",
-                    listing_id,
-                    race_twin,
-                )
-            else:
-                logger.warning(
-                    "Listing #%s could not be claimed for publish (already claimed or published); skipping.",
-                    listing_id,
-                )
             return
 
         our_text, entities = parser.build_ai_message(
@@ -2486,7 +2459,6 @@ async def process_edited_message(
         content_lines = analysis.get("content") or [] if analysis else []
         sanitized_lines, body_ok = parser.prepare_body(content_lines, raw_text)
         rendered_candidate = "\n".join(sanitized_lines)
-        rules.check_buyer_framing(rendered_candidate)
         is_blocked = bool((analysis and analysis.get("blocked")) or risky_keyword or cat_blocked)
         intent = (analysis.get("intent") if analysis else None) or (existing.get("intent") or "sell")
         is_listing = bool(analysis and analysis.get("is_listing"))
@@ -2521,7 +2493,7 @@ async def process_edited_message(
                 source_text=raw_text,
             )
             published_msg_id = existing["published_message_id"]
-            dest_peer = db.to_peer_reference(DEST_CHANNEL)
+            dest_peer = db.to_peer_reference(get_dest_channel())
             try:
                 await client.edit_message(
                     dest_peer, published_msg_id, updated_text, formatting_entities=entities
@@ -2670,7 +2642,7 @@ async def _recover_stale_publish_claims(client: TelegramClient) -> None:
             continue
 
         found_id = await publish_guard.confirm_message_on_destination(
-            client, db.to_peer_reference(DEST_CHANNEL), out_text
+            client, db.to_peer_reference(get_dest_channel()), out_text
         )
         if found_id is not None:
             await db.run_async(
@@ -3299,6 +3271,50 @@ async def rephrase_unpublished() -> None:
     )
 
 
+async def _is_trusted_group_adder(event, self_id: int) -> Tuple[bool, Optional[int]]:
+    """Verify whether a `user_added` ChatAction was initiated by a trusted account.
+
+    Returns (is_trusted, adder_id). Self-joins (`event.user_joined`) bypass this check.
+    For `event.user_added`, only `self_id`, `ADMIN_USER_ID`, `user_client`, or another
+    connected forwarder account in `forward_clients_pool` is trusted to trigger
+    auto-registration and multi-account cascading joins (S1).
+    """
+    adder_id: Optional[int] = None
+    added_by = getattr(event, "added_by", None)
+    if added_by is not None:
+        adder_id = getattr(added_by, "id", None)
+    if adder_id is None:
+        action_msg = getattr(event, "action_message", None)
+        if action_msg is not None:
+            adder_id = getattr(action_msg, "sender_id", None)
+            if adder_id is None:
+                from_id = getattr(action_msg, "from_id", None)
+                adder_id = getattr(from_id, "user_id", None)
+    if adder_id is None:
+        return False, None
+
+    trusted_ids = {int(self_id)}
+    if ADMIN_USER_ID:
+        trusted_ids.add(int(ADMIN_USER_ID))
+    if int(adder_id) in trusted_ids:
+        return True, int(adder_id)
+
+    candidates = list(forward_clients_pool)
+    user_cl = getattr(admin_bot, "user_client_ref", None)
+    if user_cl is not None and user_cl not in candidates:
+        candidates.append(user_cl)
+    for cl in candidates:
+        if cl and (not hasattr(cl, "is_connected") or cl.is_connected()):
+            try:
+                cl_me = await cl.get_me()
+                cl_id = getattr(cl_me, "id", None)
+                if cl_id is not None and int(cl_id) == int(adder_id):
+                    return True, int(adder_id)
+            except Exception:
+                pass
+    return False, int(adder_id)
+
+
 def attach_forward_client_listeners(
     forward_client: TelegramClient, bot_client: Optional[TelegramClient] = None
 ) -> None:
@@ -3311,6 +3327,15 @@ def attach_forward_client_listeners(
                 users = getattr(event, "users", None) or []
                 user_ids = [getattr(u, "id", None) for u in users] if users else []
                 if event.user_id == me.id or me.id in user_ids:
+                    if event.user_added and not event.user_joined:
+                        trusted, adder_id = await _is_trusted_group_adder(event, me.id)
+                        if not trusted:
+                            logger.warning(
+                                "Ignoring untrusted third-party group add (added_by=%s) on forward client; "
+                                "skipping destination auto-registration and pool cascade.",
+                                adder_id,
+                            )
+                            return
                     chat = await event.get_chat()
                     await handle_joined_destination_group(forward_client, chat, bot_client)
         except Exception:
@@ -3330,6 +3355,7 @@ async def _prewarm_dialogs_cache(client: TelegramClient, limit: int, label: str)
 
 
 async def main() -> None:
+    enforce_process_umask()
     _validate_config()
     # MIGRATION-1: init_db is the only startup step that is not individually
     # guarded. If it raises, the process dies before the listener connects and
@@ -3468,6 +3494,7 @@ async def main() -> None:
 
     # Start bot and user clients concurrently for instant connection
     await asyncio.gather(_start_admin_bot(), user_client.start())
+    secure_file_permissions(f"{SESSION_NAME}.session")
 
     # Task 8 & 7: Concurrent checks (Telegram Premium + Groq model)
     async def _check_user_premium() -> None:
@@ -3539,6 +3566,7 @@ async def main() -> None:
         try:
             fc = TelegramClient(s_name, API_ID, API_HASH)
             await fc.connect()
+            secure_file_permissions(f"{s_name}.session")
             if not await fc.is_user_authorized():
                 logger.warning("Forward client session %s is not authorized; skipping.", s_name)
                 await fc.disconnect()
