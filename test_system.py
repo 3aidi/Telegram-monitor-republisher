@@ -9391,6 +9391,111 @@ class TestJoinedDestinationGroupMultiAccount(unittest.TestCase):
 
         asyncio.run(_test_s1_and_s3_s5())
 
+    def test_health_audit_fixes(self):
+        """Regression tests covering Group 4 health fixes (H1, H2, H4, H6, H7)."""
+        import asyncio
+        import sys
+        import types
+        import admin_bot
+        import services.forwarders_manager as fwd_mgr
+
+        # H1: _get_main_module resolves live __main__ without re-importing when 'main' is absent
+        fake_main = types.SimpleNamespace(forward_clients_pool=[], DEST_CHANNEL="@old")
+        saved_main = sys.modules.pop("main", None)
+        saved_dunder = sys.modules.get("__main__")
+        try:
+            sys.modules["__main__"] = fake_main
+            self.assertIs(admin_bot._get_main_module(), fake_main)
+        finally:
+            if saved_dunder is not None:
+                sys.modules["__main__"] = saved_dunder
+            if saved_main is not None:
+                sys.modules["main"] = saved_main
+
+        # H4: purge_expired_data preserves supplier high-water mark read by get_last_source_message_id
+        sid = db.add_supplier("@hwm_purge_src", channel_id=-100991122, db_path=self._test_db)
+        db.insert_listing(
+            sid, 4321, "Skipped", None, "skipped_filter",
+            "Skipped", "Skipped", db_path=self._test_db,
+        )
+        self.assertEqual(db.get_last_source_message_id(sid, db_path=self._test_db), 4321)
+        db.purge_expired_data(0, db_path=self._test_db)
+        self.assertEqual(db.get_last_source_message_id(sid, db_path=self._test_db), 4321)
+
+        # H7: clear_in_flight_login swallows disconnect errors cleanly inside and outside event loop
+        class _BrokenClient:
+            def is_connected(self):
+                return True
+            async def disconnect(self):
+                raise RuntimeError("socket already closed")
+
+        fwd_mgr._in_flight_logins[777001] = {"client": _BrokenClient()}
+        fwd_mgr.clear_in_flight_login(777001)  # no running loop -> must not warn/crash
+
+        async def _run_h2_and_h6():
+            # H7 inside running loop
+            fwd_mgr._in_flight_logins[777001] = {"client": _BrokenClient()}
+            fwd_mgr.clear_in_flight_login(777001)
+            await asyncio.sleep(0.01)
+
+            old_admin = admin_bot.ADMIN_USER_ID
+            old_dest = admin_bot.DEST_CHANNEL
+            admin_bot.ADMIN_USER_ID = 777001
+            admin_bot.DEST_CHANNEL = "@main_dest"
+            try:
+                # H2: /setseq <N> succeeds without TypeError on record_audit
+                fake_bot = _P5FakeBot()
+                admin_bot.setup_admin_handlers(fake_bot)
+                ev_seq = await _dispatch_message(fake_bot, "/setseq 854", sender_id=777001)
+                self.assertTrue(any("#854" in r["text"] for r in ev_seq.replies))
+                self.assertEqual(db.get_setting("post_counter", db_path=self._test_db), "853")
+                audits = db.get_audit_logs(action="set_seq", limit=5, db_path=self._test_db)
+                self.assertTrue(any("#854" in (a.get("detail") or "") for a in audits))
+
+                # H6: _execute_sold fails over from forwarder #1 to forwarder #2 when #1 cannot delete
+                post_num = db.next_post_number(db_path=self._test_db)
+                lid = db.insert_listing(
+                    sid, 5500, "Wise EU", None, "published",
+                    "Wise EU", "Wise EU", published_message_id=910,
+                    db_path=self._test_db,
+                )
+                db.update_listing_status(
+                    listing_id=lid, status="published",
+                    published_message_id=910, post_number=post_num, db_path=self._test_db,
+                )
+                db.add_destination("-10088802", "Failover Group", active=True, db_path=self._test_db)
+                db.queue_forwarding(lid, "@main_dest", 910, db_path=self._test_db)
+                fwds = db.get_forwardings_for_listing(lid, db_path=self._test_db)
+                db.mark_forwarded(fwds[0]["id"], destination_message_id=888, db_path=self._test_db)
+
+                class _FailingFwd:
+                    def is_connected(self):
+                        return True
+                    async def delete_messages(self, peer, ids):
+                        raise PermissionError("not author in this group")
+
+                class _WorkingFwd:
+                    def __init__(self):
+                        self.deleted = []
+                    def is_connected(self):
+                        return True
+                    async def delete_messages(self, peer, ids):
+                        self.deleted.append((peer, list(ids)))
+
+                fwd1 = _FailingFwd()
+                fwd2 = _WorkingFwd()
+                admin_bot.set_forward_clients([fwd1, fwd2])
+                ev_sold = _P5FakeEvent(777001, text=f"/sold {post_num}", bot=fake_bot)
+                await admin_bot._execute_sold(ev_sold, post_number=post_num)
+                self.assertEqual(len(fwd2.deleted), 1)
+                self.assertEqual(fwd2.deleted[0][1], [888])
+            finally:
+                admin_bot.ADMIN_USER_ID = old_admin
+                admin_bot.DEST_CHANNEL = old_dest
+                admin_bot.set_forward_clients([])
+
+        asyncio.run(_run_h2_and_h6())
+
 
 if __name__ == "__main__":
     unittest.main()

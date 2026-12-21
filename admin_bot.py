@@ -4,6 +4,7 @@ import asyncio
 import logging
 import os
 import re
+import sys
 import time
 from datetime import datetime, timezone
 from typing import Dict, List, Optional, Tuple
@@ -72,6 +73,18 @@ def get_dest_channel() -> str:
     return DEST_CHANNEL or db.get_dest_channel() or os.environ.get("DEST_CHANNEL", "")
 
 
+def _get_main_module():
+    """Return the live main orchestrator module without re-importing __main__."""
+    mod = sys.modules.get("main")
+    if mod is not None:
+        return mod
+    main_cand = sys.modules.get("__main__")
+    if main_cand is not None and hasattr(main_cand, "forward_clients_pool"):
+        return main_cand
+    import main as main_mod
+    return main_mod
+
+
 def set_dest_channel(channel: str, update_db: bool = True) -> str:
     """Update main destination channel in-memory, in db, and in .env."""
     global DEST_CHANNEL
@@ -83,12 +96,10 @@ def set_dest_channel(channel: str, update_db: bool = True) -> str:
             db.set_dest_channel(clean)
         except Exception as e:
             logger.warning("Could not persist destination channel to db: %s", e)
-    try:
-        import main as main_mod
-        if getattr(main_mod, "DEST_CHANNEL", None) != clean:
-            main_mod.DEST_CHANNEL = clean
-    except Exception:
-        pass
+    for cand in (sys.modules.get("main"), sys.modules.get("__main__")):
+        if cand is not None and hasattr(cand, "forward_clients_pool"):
+            if getattr(cand, "DEST_CHANNEL", None) != clean:
+                cand.DEST_CHANNEL = clean
     sync_dest_channel_to_env(clean)
     return clean
 
@@ -2313,24 +2324,45 @@ async def _execute_sold(
     # 2. Cancel pending forwardings
     await db.run_async(db.cancel_pending_forwardings_for_listing, actual_id)
 
-    # 3. Delete forwarded messages from destination groups
+    # 3. Delete forwarded messages from destination groups (cascading across forwarder pool)
     fwds = await db.run_async(db.get_forwardings_for_listing, actual_id)
-    del_sender = forward_client_ref if (forward_client_ref and forward_client_ref.is_connected()) else (
-        user_client_ref if (user_client_ref and user_client_ref.is_connected()) else (
-            event.client if hasattr(event, "client") else None
-        )
-    )
+    del_senders: List[TelegramClient] = []
+    for fc in list(forward_clients_ref):
+        if fc and hasattr(fc, "is_connected") and fc.is_connected() and fc not in del_senders:
+            del_senders.append(fc)
+    if (
+        forward_client_ref
+        and hasattr(forward_client_ref, "is_connected")
+        and forward_client_ref.is_connected()
+        and forward_client_ref not in del_senders
+    ):
+        del_senders.append(forward_client_ref)
+    if (
+        user_client_ref
+        and hasattr(user_client_ref, "is_connected")
+        and user_client_ref.is_connected()
+        and user_client_ref not in del_senders
+    ):
+        del_senders.append(user_client_ref)
+    if hasattr(event, "client") and event.client and event.client not in del_senders:
+        del_senders.append(event.client)
+
     deleted_count = 0
-    if del_sender:
+    if del_senders:
         for f in fwds:
             if f.get("status") == "forwarded":
                 dest_chat = f.get("destination_chat_id")
-                dest_msg_id = f.get("destination_message_id")
-                if dest_chat:
-                    to_peer = db.to_peer_reference(dest_chat)
-                    if not dest_msg_id and hasattr(del_sender, "get_messages"):
+                base_msg_id = f.get("destination_message_id")
+                if not dest_chat:
+                    continue
+                to_peer = db.to_peer_reference(dest_chat)
+                last_del_err = None
+                deleted_this = False
+                for cand_sender in del_senders:
+                    dest_msg_id = base_msg_id
+                    if not dest_msg_id and hasattr(cand_sender, "get_messages"):
                         try:
-                            msgs = await del_sender.get_messages(to_peer, limit=25)
+                            msgs = await cand_sender.get_messages(to_peer, limit=25)
                             for m in msgs:
                                 fwd_header = getattr(m, "fwd_from", None)
                                 if fwd_header and getattr(fwd_header, "channel_post", None) == published_msg_id:
@@ -2338,13 +2370,25 @@ async def _execute_sold(
                                     break
                         except Exception:
                             pass
-                    if dest_msg_id and hasattr(del_sender, "delete_messages"):
-                        try:
-                            await del_sender.delete_messages(to_peer, [dest_msg_id])
-                            deleted_count += 1
-                            logger.info("Deleted forwarded msg %s from %s for sold post #%s", dest_msg_id, dest_chat, post_num)
-                        except Exception as del_err:
-                            logger.warning("Could not delete forwarded msg %s from %s: %s", dest_msg_id, dest_chat, del_err)
+                    if not dest_msg_id or not hasattr(cand_sender, "delete_messages"):
+                        continue
+                    try:
+                        res = await cand_sender.delete_messages(to_peer, [dest_msg_id])
+                        pts_count = (
+                            getattr(res[0], "pts_count", None)
+                            if isinstance(res, (list, tuple)) and res
+                            else getattr(res, "pts_count", None)
+                        )
+                        if pts_count == 0 and len(del_senders) > 1:
+                            continue
+                        deleted_count += 1
+                        deleted_this = True
+                        logger.info("Deleted forwarded msg %s from %s for sold post #%s", dest_msg_id, dest_chat, post_num)
+                        break
+                    except Exception as del_err:
+                        last_del_err = del_err
+                if not deleted_this and last_del_err is not None:
+                    logger.warning("Could not delete forwarded msg %s from %s: %s", base_msg_id, dest_chat, last_del_err)
 
     # 4. Mark listing as sold in DB & audit log
     await db.run_async(db.mark_listing_sold, actual_id)
@@ -2378,7 +2422,7 @@ async def _activate_authenticated_forwarder(bot: TelegramClient) -> Optional[str
         return None
     new_cl = acct["client"]
     add_forward_client(new_cl)
-    import main as main_mod
+    main_mod = _get_main_module()
     if hasattr(main_mod, "forward_clients_pool") and new_cl not in main_mod.forward_clients_pool:
         main_mod.forward_clients_pool.append(new_cl)
     if hasattr(main_mod, "attach_forward_client_listeners"):
@@ -2544,7 +2588,7 @@ def setup_admin_handlers(bot: TelegramClient) -> None:
             )
             return
         status_msg = await event.reply(texts.SYNC_SCANNING)
-        import main as main_mod
+        main_mod = _get_main_module()
         try:
             added = await main_mod.sync_destinations_from_forward_client(cl, bot)
             if added:
@@ -2771,9 +2815,15 @@ def setup_admin_handlers(bot: TelegramClient) -> None:
             await event.reply("⚠️ Sequence number must be at least 1.", buttons=_home_keyboard())
             return
         val = target - 1
-        db.set_setting("post_counter", str(val))
-        db.set_setting("post_seq", str(val))
-        await db.record_audit("set_seq", None, actor_id=event.sender_id, detail=f"Next post set to #{target} (counter={val})")
+        await db.run_async(db.set_setting, "post_counter", str(val))
+        await db.run_async(db.set_setting, "post_seq", str(val))
+        await db.run_async(
+            db.record_audit,
+            "set_seq",
+            None,
+            actor_id=event.sender_id,
+            detail=f"Next post set to #{target} (counter={val})",
+        )
         await event.reply(
             f"✅ **Sequence Updated**\n\nNext published post will be **#{target}**.",
             buttons=_home_keyboard(),
@@ -3754,7 +3804,12 @@ def setup_admin_handlers(bot: TelegramClient) -> None:
             return
 
         if data_str == "fwdjoin:all":
-            if not forward_clients_ref:
+            conn_fcs = [
+                fc
+                for fc in forward_clients_ref
+                if fc and hasattr(fc, "is_connected") and fc.is_connected()
+            ]
+            if not conn_fcs:
                 await event.answer("No connected forwarder accounts available.", alert=True)
                 return
             await event.answer("🔄 Starting destination sync across all accounts...", alert=True)
@@ -3764,17 +3819,17 @@ def setup_admin_handlers(bot: TelegramClient) -> None:
                 parse_mode="markdown",
             )
             import services.forwarders_manager as fwd_mgr
-            for fc in forward_clients_ref:
-                if fc and hasattr(fc, "is_connected") and fc.is_connected():
-                    asyncio.create_task(
-                        fwd_mgr.auto_join_destinations_for_client(
-                            fc,
-                            bot_client=event.client,
-                            admin_user_id=ADMIN_USER_ID,
-                            status_message=status_msg,
-                            user_client=user_client_ref,
-                        )
+            shared_status = status_msg if len(conn_fcs) == 1 else None
+            for fc in conn_fcs:
+                asyncio.create_task(
+                    fwd_mgr.auto_join_destinations_for_client(
+                        fc,
+                        bot_client=event.client,
+                        admin_user_id=ADMIN_USER_ID,
+                        status_message=shared_status,
+                        user_client=user_client_ref,
                     )
+                )
             return
 
         fwddel_match = re.match(r"^fwddel:(\d+)$", data_str)
@@ -3811,7 +3866,7 @@ def setup_admin_handlers(bot: TelegramClient) -> None:
                             fn = os.path.splitext(os.path.basename(str(cl.session.filename or "")))[0]
                             if fn == s_name:
                                 remove_forward_client(cl)
-                                import main as main_mod
+                                main_mod = _get_main_module()
                                 if hasattr(main_mod, "forward_clients_pool") and cl in main_mod.forward_clients_pool:
                                     main_mod.forward_clients_pool.remove(cl)
                                 await cl.disconnect()

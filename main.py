@@ -10,6 +10,9 @@ import logging
 import os
 import sys
 import time
+
+if __name__ == "__main__":
+    sys.modules.setdefault("main", sys.modules[__name__])
 from datetime import datetime, timedelta, timezone
 from logging.handlers import RotatingFileHandler
 from typing import Any, Dict, List, Optional, Tuple
@@ -57,30 +60,19 @@ BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
 def get_dest_channel() -> str:
     """Return the currently configured main destination channel."""
     global DEST_CHANNEL
-    return DEST_CHANNEL or db.get_dest_channel() or os.environ.get("DEST_CHANNEL", "")
+    return (
+        DEST_CHANNEL
+        or getattr(admin_bot, "DEST_CHANNEL", "")
+        or db.get_dest_channel()
+        or os.environ.get("DEST_CHANNEL", "")
+    )
 
 
 def set_dest_channel(channel: str, update_db: bool = True) -> str:
     """Update main destination channel in-memory, in db, and in .env."""
     global DEST_CHANNEL
-    clean = str(channel).strip()
+    clean = admin_bot.set_dest_channel(channel, update_db=update_db)
     DEST_CHANNEL = clean
-    os.environ["DEST_CHANNEL"] = clean
-    if update_db:
-        try:
-            db.set_dest_channel(clean)
-        except Exception as e:
-            logger.warning("Could not persist destination channel to db: %s", e)
-    try:
-        import admin_bot as _ab
-        if getattr(_ab, "DEST_CHANNEL", None) != clean:
-            _ab.DEST_CHANNEL = clean
-    except Exception:
-        pass
-    try:
-        admin_bot.sync_dest_channel_to_env(clean)
-    except Exception:
-        pass
     return clean
 
 ADMIN_USER_ID = int(os.environ.get("ADMIN_USER_ID", "0") or 0)
@@ -507,6 +499,7 @@ LOG_FILE = "monitor.log"
 # ---------------------------------------------------------------------------
 logger = logging.getLogger("monitor")
 logger.setLevel(logging.INFO)
+logger.handlers = []
 
 formatter = logging.Formatter("%(asctime)s | %(levelname)-7s | %(name)s | %(message)s")
 
@@ -1047,7 +1040,7 @@ async def publish_to_destination(
     await publish_guard.throttle()
     delay = 3
     last_error = "unknown error"
-    dest_peer = db.to_peer_reference(DEST_CHANNEL)
+    dest_peer = db.to_peer_reference(get_dest_channel())
     for attempt in range(1, PUBLISH_MAX_RETRIES + 1):
         try:
             sent = await client.send_message(dest_peer, text, formatting_entities=entities)
@@ -1184,10 +1177,11 @@ async def enqueue_destination_forwardings(
     listing_id: int, published_msg_id: int
 ) -> int:
     """Persist one pending forward for every ACTIVE destination."""
-    if not DEST_CHANNEL:
+    dest_chan = get_dest_channel()
+    if not dest_chan:
         return 0
     enqueued = await db.run_async(
-        db.queue_forwarding, listing_id, DEST_CHANNEL, published_msg_id
+        db.queue_forwarding, listing_id, dest_chan, published_msg_id
     )
     wake_forward_worker()
     return enqueued
@@ -2388,7 +2382,7 @@ async def process_edited_message(
                 source_text=raw_text,
             )
             published_msg_id = existing["published_message_id"]
-            dest_peer = db.to_peer_reference(DEST_CHANNEL)
+            dest_peer = db.to_peer_reference(get_dest_channel())
             try:
                 await client.edit_message(
                     dest_peer, published_msg_id, updated_text, formatting_entities=entities
@@ -2537,7 +2531,7 @@ async def _recover_stale_publish_claims(client: TelegramClient) -> None:
             continue
 
         found_id = await publish_guard.confirm_message_on_destination(
-            client, db.to_peer_reference(DEST_CHANNEL), out_text
+            client, db.to_peer_reference(get_dest_channel()), out_text
         )
         if found_id is not None:
             await db.run_async(
