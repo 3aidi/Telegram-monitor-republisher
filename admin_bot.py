@@ -13,7 +13,6 @@ from telethon import Button, TelegramClient, events
 from telethon.errors import (
     MessageIdInvalidError,
     MessageNotModifiedError,
-    ReplyMarkupInvalidError,
 )
 from telethon.tl.types import PeerChannel, PeerChat
 
@@ -444,27 +443,8 @@ async def send_published_alert(
 
 
 async def _header_emoji_for_listing(listing_id: int) -> list:
-    """The listing's custom-emoji header as ``[(alt, document_id), ...]``.
-
-    Delegates to db.resolve_header_for_listing, which draws one at random from
-    the admin's pool the FIRST time a listing is rendered and pins it to the
-    listing. That is what makes a preview trustworthy: /preview, the 👁️ button
-    and the eventual publish all resolve to the same header. Returns [] while no
-    header is configured, which renders the post with no header line.
-
-    A first call performs a DB write (the pin), so it runs through
-    db.run_async like every other write from async code (db.py ASYNC-1).
-    """
-    def _resolve() -> list:
-        header_id = db.resolve_header_for_listing(listing_id)
-        if header_id is None:
-            return []
-        header = db.get_header(header_id)
-        if not header:
-            return []
-        return [(part["alt"], part["doc_id"]) for part in header["emoji"]]
-
-    return await db.run_async(_resolve)
+    """The listing's custom-emoji header as ``[(alt, document_id), ...]``."""
+    return (await db.run_async(db.resolve_header_emoji_for_listing, listing_id))[1]
 
 
 async def _build_preview_text(listing: dict) -> str:
@@ -795,20 +775,7 @@ HEADER_EMOJI_COUNT = 3
 # tests, so an entry removed here would otherwise be invisible to them.
 # Keep in sync with the NewMessage handlers: listing a command here that has no
 # handler leaves a dead entry in Telegram's menu.
-BOT_MENU = [
-    ("status", " Today's stats report"),
-    ("pending", "Pending approval listings"),
-    ("skipall", "Skip all pending listings"),
-    ("skipped", "Recently skipped messages"),
-    ("sources", " Manage monitored sources"),
-    ("published", "Published posts & channel links"),
-    ("headers", " Manage the custom-emoji WTB headers"),
-    ("setchannel", "Change or view main destination channel"),
-    ("desthealth", "Destination channels health check & clean"),
-    ("forwarders", " Manage forwarding accounts pool"),
-    ("post", " Look up a post by its number: /post 12"),
-    ("help", " Show buttons and shortcuts"),
-]
+BOT_MENU = texts.BOT_MENU
 
 
 def _custom_emoji_spans(message) -> List[Dict[str, object]]:
@@ -1479,7 +1446,7 @@ def _destination_label(d: dict) -> str:
 
 
 from core.runtime import (
-    destination_username as _destination_username,
+    destination_username as _destination_username,  # noqa: F401
     destination_open_url,
     format_destination_health_report,
     leave_destination_chat,
@@ -2402,6 +2369,28 @@ async def _execute_sold(
         await event.client.send_message(ADMIN_USER_ID, done_text, parse_mode="markdown")
 
 
+async def _activate_authenticated_forwarder(bot: TelegramClient) -> Optional[str]:
+    """Save newly authenticated forwarder, register listeners/pool, and start auto-join."""
+    import services.forwarders_manager as fwd_mgr
+
+    acct = await fwd_mgr.save_and_activate_account(ADMIN_USER_ID)
+    if not acct:
+        return None
+    new_cl = acct["client"]
+    add_forward_client(new_cl)
+    import main as main_mod
+    if hasattr(main_mod, "forward_clients_pool") and new_cl not in main_mod.forward_clients_pool:
+        main_mod.forward_clients_pool.append(new_cl)
+    if hasattr(main_mod, "attach_forward_client_listeners"):
+        main_mod.attach_forward_client_listeners(new_cl, bot)
+    asyncio.create_task(
+        fwd_mgr.auto_join_destinations_for_client(
+            new_cl, bot_client=bot, admin_user_id=ADMIN_USER_ID, user_client=user_client_ref
+        )
+    )
+    return acct.get("display_name") or acct.get("phone")
+
+
 def setup_admin_handlers(bot: TelegramClient) -> None:
     """Register command and callback handlers for the admin bot."""
 
@@ -2536,7 +2525,7 @@ def setup_admin_handlers(bot: TelegramClient) -> None:
     async def handle_destinations(event):
         if not await check_admin(event):
             return
-        destinations = db.get_destination_health()
+        destinations = await db.run_async(db.get_destination_health)
         await event.reply(
             _destinations_menu_text(destinations),
             buttons=_destinations_buttons(destinations),
@@ -3099,7 +3088,7 @@ def setup_admin_handlers(bot: TelegramClient) -> None:
             return
 
         if data_str == "menu:destinations":
-            destinations = db.get_destination_health()
+            destinations = await db.run_async(db.get_destination_health)
             text = _destinations_menu_text(destinations)
             await _message_delete_send(
                 event, text, buttons=_destinations_buttons(destinations), parse_mode=None
@@ -3308,7 +3297,7 @@ def setup_admin_handlers(bot: TelegramClient) -> None:
         destpage_match = re.match(r"^dest:page:(-?\d+)$", data_str)
         if destpage_match:
             raw_page = int(destpage_match.group(1))
-            destinations = db.get_destination_health()
+            destinations = await db.run_async(db.get_destination_health)
             start, _, _, _, _ = _page_window(len(destinations), raw_page, page_size=_DEST_PAGE_SIZE)
             page = start // _DEST_PAGE_SIZE
             await _message_delete_send(
@@ -3578,7 +3567,7 @@ def setup_admin_handlers(bot: TelegramClient) -> None:
                 )
             except Exception:
                 pass
-            destinations = db.get_destination_health()
+            destinations = await db.run_async(db.get_destination_health)
             await event.client.send_message(
                 ADMIN_USER_ID,
                 _destinations_menu_text(destinations),
@@ -3752,26 +3741,13 @@ def setup_admin_handlers(bot: TelegramClient) -> None:
                             ],
                         )
                     return
-                acct = await fwd_mgr.save_and_activate_account(ADMIN_USER_ID)
-                if acct:
-                    new_cl = acct["client"]
-                    add_forward_client(new_cl)
-                    import main as main_mod
-                    if hasattr(main_mod, "forward_clients_pool") and new_cl not in main_mod.forward_clients_pool:
-                        main_mod.forward_clients_pool.append(new_cl)
-                    if hasattr(main_mod, "attach_forward_client_listeners"):
-                        main_mod.attach_forward_client_listeners(new_cl, bot)
-                    disp = acct.get("display_name") or acct.get("phone")
+                disp = await _activate_authenticated_forwarder(bot)
+                if disp:
                     await event.client.send_message(
                         ADMIN_USER_ID,
                         f"✅ Added forwarder: **{disp}**",
                         buttons=_home_keyboard(),
                         parse_mode="markdown",
-                    )
-                    asyncio.create_task(
-                        fwd_mgr.auto_join_destinations_for_client(
-                            new_cl, bot_client=bot, admin_user_id=ADMIN_USER_ID, user_client=user_client_ref
-                        )
                     )
 
             asyncio.create_task(_watch_qr())
@@ -4595,9 +4571,9 @@ def setup_admin_handlers(bot: TelegramClient) -> None:
             inv_hash = fwd_mgr.parse_invite_hash(text)
             if not inv_hash:
                 await event.reply(
-                    f"⚠️ **Invalid invite link format**.\n\n"
-                    f"Please provide a valid Telegram invite link like `https://t.me/+AbCdEf` or `https://t.me/joinchat/...`.\n"
-                    f"Or tap /destinations to exit.",
+                    "⚠️ **Invalid invite link format**.\n\n"
+                    "Please provide a valid Telegram invite link like `https://t.me/+AbCdEf` or `https://t.me/joinchat/...`.\n"
+                    "Or tap /destinations to exit.",
                     parse_mode="markdown",
                 )
                 return
@@ -4703,25 +4679,12 @@ def setup_admin_handlers(bot: TelegramClient) -> None:
                 _wizard_state[ADMIN_USER_ID] = {"step": "add_fwd_code"}
                 return
 
-            acct_data = await fwd_mgr.save_and_activate_account(ADMIN_USER_ID)
-            if acct_data:
-                new_cl = acct_data["client"]
-                add_forward_client(new_cl)
-                import main as main_mod
-                if hasattr(main_mod, "forward_clients_pool") and new_cl not in main_mod.forward_clients_pool:
-                    main_mod.forward_clients_pool.append(new_cl)
-                if hasattr(main_mod, "attach_forward_client_listeners"):
-                    main_mod.attach_forward_client_listeners(new_cl, bot)
-                disp = acct_data.get("display_name") or acct_data.get("phone")
+            disp = await _activate_authenticated_forwarder(bot)
+            if disp:
                 await wait_msg.edit(
                     f"✅ Added forwarder: **{disp}**",
                     buttons=_home_keyboard(),
                     parse_mode="markdown",
-                )
-                asyncio.create_task(
-                    fwd_mgr.auto_join_destinations_for_client(
-                        new_cl, bot_client=bot, admin_user_id=ADMIN_USER_ID, user_client=user_client_ref
-                    )
                 )
             return
 
@@ -4741,25 +4704,12 @@ def setup_admin_handlers(bot: TelegramClient) -> None:
                 _wizard_state[ADMIN_USER_ID] = {"step": "add_fwd_password"}
                 return
 
-            acct_data = await fwd_mgr.save_and_activate_account(ADMIN_USER_ID)
-            if acct_data:
-                new_cl = acct_data["client"]
-                add_forward_client(new_cl)
-                import main as main_mod
-                if hasattr(main_mod, "forward_clients_pool") and new_cl not in main_mod.forward_clients_pool:
-                    main_mod.forward_clients_pool.append(new_cl)
-                if hasattr(main_mod, "attach_forward_client_listeners"):
-                    main_mod.attach_forward_client_listeners(new_cl, bot)
-                disp = acct_data.get("display_name") or acct_data.get("phone")
+            disp = await _activate_authenticated_forwarder(bot)
+            if disp:
                 await wait_msg.edit(
                     f"✅ Added forwarder: **{disp}**",
                     buttons=_home_keyboard(),
                     parse_mode="markdown",
-                )
-                asyncio.create_task(
-                    fwd_mgr.auto_join_destinations_for_client(
-                        new_cl, bot_client=bot, admin_user_id=ADMIN_USER_ID, user_client=user_client_ref
-                    )
                 )
             return
 

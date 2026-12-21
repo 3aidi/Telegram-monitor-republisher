@@ -144,7 +144,9 @@ def list_destinations(
 DESTINATION_HEALTH_WINDOW = 50
 
 def get_destination_health(
-    window: int = DESTINATION_HEALTH_WINDOW, db_path: Optional[str] = None
+    window: int = DESTINATION_HEALTH_WINDOW,
+    db_path: Optional[str] = None,
+    destination_id: Optional[int] = None,
 ) -> List[Dict[str, Any]]:
     """Per-destination forward success/failure health over the recent window.
 
@@ -164,22 +166,53 @@ def get_destination_health(
     failures is flapping, not dead.
     """
     with db_session(db_path) as conn:
-        rows = conn.execute(
-            "SELECT * FROM destinations ORDER BY id ASC"
-        ).fetchall()
+        if destination_id is not None:
+            rows = conn.execute(
+                "SELECT * FROM destinations WHERE id = ? ORDER BY id ASC",
+                (int(destination_id),),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM destinations ORDER BY id ASC"
+            ).fetchall()
         destinations = [dict(r) for r in rows]
+        if not destinations:
+            return []
 
-        for dest in destinations:
-            attempts = conn.execute(
+        attempts_by_dest: Dict[int, List[Any]] = {}
+        if destination_id is not None:
+            attempt_rows = conn.execute(
                 """
-                SELECT status, error, updated_at
+                SELECT destination_id, status, error, updated_at
                 FROM forwardings
                 WHERE destination_id = ?
                 ORDER BY id DESC
                 LIMIT ?
                 """,
-                (dest["id"], window),
+                (int(destination_id), window),
             ).fetchall()
+        else:
+            attempt_rows = conn.execute(
+                """
+                SELECT destination_id, status, error, updated_at
+                FROM (
+                    SELECT destination_id, status, error, updated_at, id,
+                           ROW_NUMBER() OVER (
+                               PARTITION BY destination_id ORDER BY id DESC
+                           ) AS rn
+                    FROM forwardings
+                )
+                WHERE rn <= ?
+                ORDER BY destination_id ASC, id DESC
+                """,
+                (window,),
+            ).fetchall()
+
+        for a in attempt_rows:
+            attempts_by_dest.setdefault(a["destination_id"], []).append(a)
+
+        for dest in destinations:
+            attempts = attempts_by_dest.get(dest["id"], [])
 
             successes = sum(1 for a in attempts if a["status"] == "forwarded")
             failures = sum(1 for a in attempts if a["status"] == "failed")
@@ -242,10 +275,8 @@ def get_destination_by_id(
                 "SELECT * FROM destinations WHERE id = ?", (destination_id,)
             ).fetchone()
             return dict(row) if row else None
-    for row in get_destination_health(db_path=db_path):
-        if row["id"] == destination_id:
-            return row
-    return None
+    matches = get_destination_health(db_path=db_path, destination_id=destination_id)
+    return matches[0] if matches else None
 
 FORWARD_MAX_RETRIES = 8
 FORWARD_RETRY_BASE_SECONDS = 30

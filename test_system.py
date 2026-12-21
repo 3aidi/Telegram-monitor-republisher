@@ -4129,8 +4129,10 @@ class TestDestinationsForwarding(unittest.TestCase):
         import admin_bot as admin_mod
         import main as main_mod
 
-        src_main = open(main_mod.__file__, encoding="utf-8").read()
-        src_admin = open(admin_mod.__file__, encoding="utf-8").read()
+        with open(main_mod.__file__, encoding="utf-8") as f_main:
+            src_main = f_main.read()
+        with open(admin_mod.__file__, encoding="utf-8") as f_admin:
+            src_admin = f_admin.read()
 
         self.assertEqual(
             src_main.count("queue_forwarding"),
@@ -6653,7 +6655,7 @@ class MainChannelConfigTests(unittest.TestCase):
             listing_id=lid, status="published",
             published_message_id=500, post_number=post_num, db_path=self._test_db,
         )
-        did = db.add_destination("-10099901", "Dest Group 1", active=True, db_path=self._test_db)
+        db.add_destination("-10099901", "Dest Group 1", active=True, db_path=self._test_db)
         db.queue_forwarding(lid, "@main_dest", 500, db_path=self._test_db)
         fwds = db.get_forwardings_for_listing(lid, db_path=self._test_db)
         self.assertEqual(len(fwds), 1)
@@ -6945,7 +6947,7 @@ class TestHardenTasks(unittest.TestCase):
         """Clean published post edited to add blocked keyword does NOT touch post and alerts admin."""
         import asyncio
         sid = db.add_supplier("@test_src2", channel_id=-100102, db_path=self._test_db)
-        lid = db.insert_listing(
+        db.insert_listing(
             sid, 202, "WTB Netflix 1 Month", None, "published",
             "WTB Netflix 1 Month", "WTB Netflix 1 Month",
             published_message_id=902, db_path=self._test_db,
@@ -6992,7 +6994,7 @@ class TestHardenTasks(unittest.TestCase):
         """Clean published post edited to add t.me link does NOT touch post and alerts admin."""
         import asyncio
         sid = db.add_supplier("@test_src3", channel_id=-100103, db_path=self._test_db)
-        lid = db.insert_listing(
+        db.insert_listing(
             sid, 203, "WTB Netflix 1 Month", None, "published",
             "WTB Netflix 1 Month", "WTB Netflix 1 Month",
             published_message_id=903, db_path=self._test_db,
@@ -7039,7 +7041,7 @@ class TestHardenTasks(unittest.TestCase):
         """Clean published post edited to add WTS does NOT touch post and alerts admin."""
         import asyncio
         sid = db.add_supplier("@test_src4", channel_id=-100104, db_path=self._test_db)
-        lid = db.insert_listing(
+        db.insert_listing(
             sid, 204, "WTB Netflix 1 Month", None, "published",
             "WTB Netflix 1 Month", "WTB Netflix 1 Month",
             published_message_id=904, db_path=self._test_db,
@@ -7117,7 +7119,7 @@ class TestHardenTasks(unittest.TestCase):
         """Edit event with text hash matching stored raw_text hash is ignored."""
         import asyncio
         sid = db.add_supplier("@test_idem_src", channel_id=-100106, db_path=self._test_db)
-        lid = db.insert_listing(
+        db.insert_listing(
             sid, 206, "Same text", None, "published",
             "Same text", "Same text",
             published_message_id=906, db_path=self._test_db,
@@ -7378,7 +7380,7 @@ class TestHardenTasks(unittest.TestCase):
             "Skip text", "Skip text", db_path=self._test_db,
         )
         # Add referencing rows
-        did = db.add_destination("-10099902", "Dest Group 2", active=True, db_path=self._test_db)
+        db.add_destination("-10099902", "Dest Group 2", active=True, db_path=self._test_db)
         db.queue_forwarding(lid1, "-10099902", 701, db_path=self._test_db)
         db.record_audit("skipped_test", lid1, detail="audit", db_path=self._test_db)
 
@@ -7862,7 +7864,7 @@ class TestHardenTasks(unittest.TestCase):
         import services.forwarders_manager as fwd_mgr
         from telethon.tl.functions.messages import ImportChatInviteRequest
 
-        did = db.add_destination(
+        db.add_destination(
             "-1009988776655", "Private VIP Group", active=True,
             invite_link="https://t.me/+SecretInviteHash123", db_path=self._test_db,
         )
@@ -7894,7 +7896,7 @@ class TestHardenTasks(unittest.TestCase):
         import services.forwarders_manager as fwd_mgr
         from telethon.tl.functions.channels import InviteToChannelRequest
 
-        did = db.add_destination(
+        db.add_destination(
             "-1001122334455", "Private Supergroup", active=True,
             db_path=self._test_db,
         )
@@ -7943,7 +7945,7 @@ class TestHardenTasks(unittest.TestCase):
         import asyncio
         import services.forwarders_manager as fwd_mgr
 
-        did = db.add_destination(
+        db.add_destination(
             "-1005544332211", "Restricted Private Group", active=True,
             db_path=self._test_db,
         )
@@ -8657,7 +8659,7 @@ class TestSkipAllAndPendingExpiration(unittest.TestCase):
                 self.assertEqual(db.count_pending_listings(db_path=self._test_db), 2)
 
                 # Now confirm
-                ev_confirm = await _dispatch_callback(bot, "confirm_skip_all_pending", 777001)
+                await _dispatch_callback(bot, "confirm_skip_all_pending", 777001)
                 self.assertEqual(db.count_pending_listings(db_path=self._test_db), 0)
                 self.assertEqual(db.get_listing_by_id(lid1, db_path=self._test_db)["status"], "skipped_admin")
                 self.assertEqual(db.get_listing_by_id(lid2, db_path=self._test_db)["status"], "skipped_admin")
@@ -8683,8 +8685,8 @@ class TestSkipAllAndPendingExpiration(unittest.TestCase):
                 self.assertEqual(ev_empty.replies[-1]["text"], texts.NO_PENDING_PAGE)
 
                 # Add 2 pending listings
-                lid1 = db.insert_listing(self.supplier_id, 501, "P1", None, "pending_approval", "r1", "c1", db_path=self._test_db)
-                lid2 = db.insert_listing(self.supplier_id, 502, "P2", None, "pending_review", "r2", "c2", db_path=self._test_db)
+                db.insert_listing(self.supplier_id, 501, "P1", None, "pending_approval", "r1", "c1", db_path=self._test_db)
+                db.insert_listing(self.supplier_id, 502, "P2", None, "pending_review", "r2", "c2", db_path=self._test_db)
 
                 # /skipall prompts
                 ev_cmd = await _dispatch_message(bot, "/skipall", sender_id=777001)
@@ -9104,7 +9106,6 @@ class TestJoinedDestinationGroupMultiAccount(unittest.TestCase):
         import asyncio
         import types
         import services.forwarders_manager as fwd_mgr
-        from telethon.tl.types import Channel
         from telethon.tl.functions.channels import GetFullChannelRequest
         from telethon.tl.functions.messages import ImportChatInviteRequest
 
@@ -9167,7 +9168,6 @@ class TestJoinedDestinationGroupMultiAccount(unittest.TestCase):
     def test_admin_bot_destlink_and_set_invite_link_flow(self):
         """Admin can tap [Set Invite Link], provide invite link, and forwarders auto-join."""
         import asyncio
-        import types
         import admin_bot
         from telethon.tl.functions.messages import ImportChatInviteRequest
 

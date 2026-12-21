@@ -173,12 +173,12 @@ python main.py
 
 *Note on First Run:* Telethon will prompt you once in the terminal for your phone number and login code to create `monitor_session.session`. Subsequent runs will connect automatically.
 
-### Option B: Separate Admin Bot
+### Option B: Manual / Admin-Only Mode
 
-If you prefer to run the admin bot in a dedicated terminal window:
+If you want to run the admin bot and user session for manual approvals without channel ingestion or auto-publishing:
 
 ```powershell
-python admin_bot.py
+python main.py --manual
 ```
 
 ---

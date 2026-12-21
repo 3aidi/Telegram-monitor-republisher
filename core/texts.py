@@ -457,15 +457,16 @@ HEALTH_ALERT = "⚠️ **System Health Alert**\n" + LINE + "\n{alert}"
 
 # ═══════════════════════════ TELEGRAM BOT MENU ═══════════════════════════
 BOT_MENU = [
-    ("status", "System telemetry"),
-    ("health", "System health check"),
-    ("pending", "Review queue"),
+    ("status", " Today's stats report"),
+    ("pending", "Pending approval listings"),
     ("skipall", "Skip all pending listings"),
-    ("skipped", "Skipped logs"),
-    ("sources", "Monitored sources"),
-    ("published", "Published posts"),
-    ("sold", "Mark sold: /sold 12"),
-    ("headers", "Emoji headers"),
-    ("post", "Lookup: /post 12"),
-    ("help", "Commands & shortcuts"),
+    ("skipped", "Recently skipped messages"),
+    ("sources", " Manage monitored sources"),
+    ("published", "Published posts & channel links"),
+    ("headers", " Manage the custom-emoji WTB headers"),
+    ("setchannel", "Change or view main destination channel"),
+    ("desthealth", "Destination channels health check & clean"),
+    ("forwarders", " Manage forwarding accounts pool"),
+    ("post", " Look up a post by its number: /post 12"),
+    ("help", " Show buttons and shortcuts"),
 ]

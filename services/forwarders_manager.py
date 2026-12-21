@@ -4,7 +4,7 @@ import asyncio
 import logging
 import os
 import re
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from telethon import TelegramClient
 from telethon.errors import (
@@ -83,6 +83,23 @@ def create_forwarder_client(session_path: str, api_id: int, api_hash: str) -> Te
     return TelegramClient(session_path, api_id, api_hash)
 
 
+def next_forward_session_name(
+    session_prefix: str = "forward_session", base_dir: str = "."
+) -> str:
+    """Allocate the next unused forwarder session base name."""
+    existing_accounts = db.list_forward_accounts()
+    existing_sessions = {a["session_name"] for a in existing_accounts}
+    counter = 1
+    session_name = f"{session_prefix}_{counter}"
+    while (
+        session_name in existing_sessions
+        or os.path.exists(os.path.join(base_dir, f"{session_name}.session"))
+    ):
+        counter += 1
+        session_name = f"{session_prefix}_{counter}"
+    return session_name
+
+
 async def start_login_flow(
     admin_user_id: int,
     phone: str,
@@ -99,20 +116,7 @@ async def start_login_flow(
     # Clear any previous in-flight login
     clear_in_flight_login(admin_user_id)
 
-    # Determine unique session name
-    existing_accounts = db.list_forward_accounts()
-    existing_sessions = {a["session_name"] for a in existing_accounts}
-    
-    # Check sessions on disk
-    counter = 1
-    session_name = f"{session_prefix}_{counter}"
-    while (
-        session_name in existing_sessions
-        or os.path.exists(os.path.join(base_dir, f"{session_name}.session"))
-    ):
-        counter += 1
-        session_name = f"{session_prefix}_{counter}"
-
+    session_name = next_forward_session_name(session_prefix=session_prefix, base_dir=base_dir)
     session_path = os.path.join(base_dir, session_name)
     client = create_forwarder_client(session_path, api_id, api_hash)
     try:
@@ -196,18 +200,7 @@ async def start_qr_login_flow(
 
     clear_in_flight_login(admin_user_id)
 
-    existing_accounts = db.list_forward_accounts()
-    existing_sessions = {a["session_name"] for a in existing_accounts}
-
-    counter = 1
-    session_name = f"{session_prefix}_{counter}"
-    while (
-        session_name in existing_sessions
-        or os.path.exists(os.path.join(base_dir, f"{session_name}.session"))
-    ):
-        counter += 1
-        session_name = f"{session_prefix}_{counter}"
-
+    session_name = next_forward_session_name(session_prefix=session_prefix, base_dir=base_dir)
     session_path = os.path.join(base_dir, session_name)
     client = create_forwarder_client(session_path, api_id, api_hash)
 

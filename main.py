@@ -29,7 +29,6 @@ from telethon.errors import (
     MessageIdInvalidError,
     MessageNotModifiedError,
     PeerIdInvalidError,
-    ReplyMarkupInvalidError,
     UserBannedInChannelError,
     UserKickedError,
     UsernameNotOccupiedError,
@@ -990,26 +989,43 @@ async def header_emoji_for_listing(listing_id: int) -> list:
 
 
 async def resolve_listing_header(listing_id: int) -> Tuple[Optional[int], list]:
-    """Resolve this listing's header once, returning ``(header_id, emoji)``.
+    """Resolve this listing's header once, returning ``(header_id, emoji)``."""
+    return await db.run_async(db.resolve_header_emoji_for_listing, listing_id)
 
-    ``header_id`` is what gets persisted so the choice is reproducible; ``emoji``
-    is the ``[(alt, document_id), ...]`` the formatter needs. Either is None/empty
-    when no header is configured.
 
-    Callers that both persist and render (the evaluate path) use this so the pick
-    happens exactly once; callers that only render (stale-claim recovery, admin
-    preview/approve) use header_emoji_for_listing.
-    """
-    def _resolve() -> Tuple[Optional[int], list]:
-        header_id = db.resolve_header_for_listing(listing_id)
-        if header_id is None:
-            return None, []
-        header = db.get_header(header_id)
-        if not header:
-            return None, []
-        return header_id, [(p["alt"], p["doc_id"]) for p in header["emoji"]]
-
-    return await db.run_async(_resolve)
+async def _handle_unclaimed_auto_publish(
+    listing_id: int,
+    supplier_id: Optional[int],
+    source_msg_id: Optional[int],
+    raw_text: str,
+    unclaimed_log_msg: str,
+) -> None:
+    """Record duplicate-twin skip or log warning when `claim_listing_for_publish` returns False."""
+    race_twin = await db.run_async(
+        db.get_earlier_duplicate_twin, listing_id, DEDUP_HOURS
+    )
+    if race_twin:
+        await db.run_async(db.mark_duplicate_of, listing_id, race_twin)
+        await db.run_async(
+            db.log_skip,
+            supplier_id,
+            source_msg_id,
+            filters.REASON_DUPLICATE,
+            raw_text,
+        )
+        await db.run_async(
+            db.record_audit,
+            filters.REASON_DUPLICATE,
+            listing_id,
+            detail=f"race duplicate of #{race_twin}",
+        )
+        logger.info(
+            "Listing #%s is a race duplicate of #%s; marked skipped_duplicate.",
+            listing_id,
+            race_twin,
+        )
+    else:
+        logger.warning(unclaimed_log_msg, listing_id)
 
 
 async def publish_to_destination(
@@ -2038,34 +2054,13 @@ async def _evaluate_listing(
                     )
                 return
             else:
-                race_twin = await db.run_async(
-                    db.get_earlier_duplicate_twin, listing_id, DEDUP_HOURS
+                await _handle_unclaimed_auto_publish(
+                    listing_id,
+                    supplier_id,
+                    source_msg_id,
+                    raw_text,
+                    "Listing #%s deterministic fallback could not be claimed for publish; skipping.",
                 )
-                if race_twin:
-                    await db.run_async(db.mark_duplicate_of, listing_id, race_twin)
-                    await db.run_async(
-                        db.log_skip,
-                        supplier_id,
-                        source_msg_id,
-                        filters.REASON_DUPLICATE,
-                        raw_text,
-                    )
-                    await db.run_async(
-                        db.record_audit,
-                        filters.REASON_DUPLICATE,
-                        listing_id,
-                        detail=f"race duplicate of #{race_twin}",
-                    )
-                    logger.info(
-                        "Listing #%s is a race duplicate of #%s; marked skipped_duplicate.",
-                        listing_id,
-                        race_twin,
-                    )
-                else:
-                    logger.warning(
-                        "Listing #%s deterministic fallback could not be claimed for publish; skipping.",
-                        listing_id,
-                    )
                 return
 
         # Fallback could not auto-publish: route to pending_approval with proper category
@@ -2196,34 +2191,13 @@ async def _evaluate_listing(
             db.claim_listing_for_publish, listing_id, post_number
         )
         if not claimed:
-            race_twin = await db.run_async(
-                db.get_earlier_duplicate_twin, listing_id, DEDUP_HOURS
+            await _handle_unclaimed_auto_publish(
+                listing_id,
+                supplier_id,
+                source_msg_id,
+                raw_text,
+                "Listing #%s could not be claimed for publish (already claimed or published); skipping.",
             )
-            if race_twin:
-                await db.run_async(db.mark_duplicate_of, listing_id, race_twin)
-                await db.run_async(
-                    db.log_skip,
-                    supplier_id,
-                    source_msg_id,
-                    filters.REASON_DUPLICATE,
-                    raw_text,
-                )
-                await db.run_async(
-                    db.record_audit,
-                    filters.REASON_DUPLICATE,
-                    listing_id,
-                    detail=f"race duplicate of #{race_twin}",
-                )
-                logger.info(
-                    "Listing #%s is a race duplicate of #%s; marked skipped_duplicate.",
-                    listing_id,
-                    race_twin,
-                )
-            else:
-                logger.warning(
-                    "Listing #%s could not be claimed for publish (already claimed or published); skipping.",
-                    listing_id,
-                )
             return
 
         our_text, entities = parser.build_ai_message(
@@ -2380,7 +2354,6 @@ async def process_edited_message(
         content_lines = analysis.get("content") or [] if analysis else []
         sanitized_lines, body_ok = parser.prepare_body(content_lines, raw_text)
         rendered_candidate = "\n".join(sanitized_lines)
-        framing_ok = rules.check_buyer_framing(rendered_candidate)
         is_blocked = bool((analysis and analysis.get("blocked")) or risky_keyword or cat_blocked)
         intent = (analysis.get("intent") if analysis else None) or (existing.get("intent") or "sell")
         is_listing = bool(analysis and analysis.get("is_listing"))

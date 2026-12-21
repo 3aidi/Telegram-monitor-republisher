@@ -28,6 +28,7 @@ import qrcode
 
 import db
 from core.config import enforce_process_umask, secure_file_permissions
+from services.forwarders_manager import next_forward_session_name, normalize_phone_number
 
 
 def create_client(session_name: str, api_id: int, api_hash: str) -> TelegramClient:
@@ -47,18 +48,9 @@ def prompt_phone() -> str:
     print("\nEnter phone number (+1234567890):")
     while True:
         raw = input("Phone: ").strip()
-        clean = re.sub(r"[^\d+]", "", raw)
-        if clean.startswith("00"):
-            clean = "+" + clean[2:]
-        elif clean.startswith("0"):
-            print("❌ Phone number cannot start with '0'. Include country code (e.g. +1...).")
-            continue
-        elif not clean.startswith("+"):
-            clean = "+" + clean
-
-        digits = re.sub(r"\D", "", clean)
-        if len(digits) < 7:
-            print("❌ Phone number too short.")
+        valid, err_msg, clean = normalize_phone_number(raw)
+        if not valid or not clean:
+            print(f"❌ {err_msg}")
             continue
         return clean
 
@@ -132,17 +124,7 @@ async def main():
         sys.exit(1)
 
     # Determine unique session name
-    existing_accounts = db.list_forward_accounts()
-    existing_sessions = {a["session_name"] for a in existing_accounts}
-
-    counter = 1
-    session_name = f"forward_session_{counter}"
-    while (
-        session_name in existing_sessions
-        or os.path.exists(f"{session_name}.session")
-    ):
-        counter += 1
-        session_name = f"forward_session_{counter}"
+    session_name = next_forward_session_name()
 
     print("\n" + "=" * 45)
     print("  Add Telegram Forwarder Account")
@@ -162,14 +144,13 @@ async def main():
             await login_via_qr(client, session_name)
 
         me = await client.get_me()
-        user_id = getattr(me, "id", None)
         username = getattr(me, "username", None)
         first_name = getattr(me, "first_name", "") or ""
         last_name = getattr(me, "last_name", "") or ""
         phone = getattr(me, "phone", None)
         display_name = f"{first_name} {last_name}".strip() or (f"@{username}" if username else phone or session_name)
 
-        account_id = db.add_forward_account(
+        db.add_forward_account(
             session_name=session_name,
             phone=phone,
             username=username,
