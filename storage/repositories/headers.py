@@ -3,7 +3,7 @@
 import json
 import random
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from .base import db_session
 
@@ -129,4 +129,17 @@ def resolve_header_for_listing(listing_id: int, db_path: Optional[str] = None) -
             "SELECT header_id FROM listings WHERE id = ?", (int(listing_id),)
         ).fetchone()
         return int(row["header_id"]) if row and row["header_id"] is not None else picked
+
+
+def resolve_header_emoji_for_listing(
+    listing_id: int, db_path: Optional[str] = None
+) -> Tuple[Optional[int], List[Tuple[str, int]]]:
+    """Resolve sticky header for `listing_id` and return `(header_id, [(alt, doc_id), ...])`."""
+    header_id = resolve_header_for_listing(listing_id, db_path=db_path)
+    if header_id is None:
+        return None, []
+    header = get_header(header_id, db_path=db_path)
+    if not header:
+        return None, []
+    return header_id, [(part["alt"], part["doc_id"]) for part in header["emoji"]]
 

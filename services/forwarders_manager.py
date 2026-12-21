@@ -31,11 +31,20 @@ from telethon.tl.functions.messages import (
 )
 
 import db
+from core.config import secure_file_permissions
 
 logger = logging.getLogger("forwarders_manager")
 
 # In-flight login state for admin: admin_user_id -> dict
 _in_flight_logins: Dict[int, dict] = {}
+
+
+def _mask_phone(phone: Optional[str]) -> str:
+    """Return a masked phone representation (+***7890) safe for logs."""
+    digits = re.sub(r"\D", "", str(phone or ""))
+    if len(digits) >= 4:
+        return f"+***{digits[-4:]}"
+    return "[redacted]"
 
 
 def normalize_phone_number(phone: str) -> Tuple[bool, str, Optional[str]]:
@@ -58,13 +67,21 @@ def get_in_flight_login(admin_user_id: int) -> Optional[dict]:
     return _in_flight_logins.get(admin_user_id)
 
 
+async def _safe_disconnect(client: Any) -> None:
+    try:
+        await client.disconnect()
+    except Exception:
+        pass
+
+
 def clear_in_flight_login(admin_user_id: int) -> None:
     entry = _in_flight_logins.pop(admin_user_id, None)
     if entry and "client" in entry:
         try:
             cl = entry["client"]
             if hasattr(cl, "is_connected") and cl.is_connected():
-                asyncio.create_task(cl.disconnect())
+                loop = asyncio.get_running_loop()
+                loop.create_task(_safe_disconnect(cl))
         except Exception:
             pass
 
@@ -72,6 +89,23 @@ def clear_in_flight_login(admin_user_id: int) -> None:
 def create_forwarder_client(session_path: str, api_id: int, api_hash: str) -> TelegramClient:
     """Create a Telethon TelegramClient for forwarder accounts."""
     return TelegramClient(session_path, api_id, api_hash)
+
+
+def next_forward_session_name(
+    session_prefix: str = "forward_session", base_dir: str = "."
+) -> str:
+    """Allocate the next unused forwarder session base name."""
+    existing_accounts = db.list_forward_accounts()
+    existing_sessions = {a["session_name"] for a in existing_accounts}
+    counter = 1
+    session_name = f"{session_prefix}_{counter}"
+    while (
+        session_name in existing_sessions
+        or os.path.exists(os.path.join(base_dir, f"{session_name}.session"))
+    ):
+        counter += 1
+        session_name = f"{session_prefix}_{counter}"
+    return session_name
 
 
 async def start_login_flow(
@@ -90,24 +124,12 @@ async def start_login_flow(
     # Clear any previous in-flight login
     clear_in_flight_login(admin_user_id)
 
-    # Determine unique session name
-    existing_accounts = db.list_forward_accounts()
-    existing_sessions = {a["session_name"] for a in existing_accounts}
-    
-    # Check sessions on disk
-    counter = 1
-    session_name = f"{session_prefix}_{counter}"
-    while (
-        session_name in existing_sessions
-        or os.path.exists(os.path.join(base_dir, f"{session_name}.session"))
-    ):
-        counter += 1
-        session_name = f"{session_prefix}_{counter}"
-
+    session_name = next_forward_session_name(session_prefix=session_prefix, base_dir=base_dir)
     session_path = os.path.join(base_dir, session_name)
     client = create_forwarder_client(session_path, api_id, api_hash)
     try:
         await client.connect()
+        secure_file_permissions(f"{session_path}.session")
         code_request = await client.send_code_request(clean_phone)
 
         delivery_type = "app"
@@ -127,7 +149,7 @@ async def start_login_flow(
             "delivery_type": delivery_type,
         }
         msg = "APP" if delivery_type == "app" else ("SMS" if delivery_type == "sms" else "CALL")
-        logger.info("Sent login code to %s (%s, session: %s)", clean_phone, msg, session_name)
+        logger.info("Sent login code to %s (%s, session: %s)", _mask_phone(clean_phone), msg, session_name)
         return True, msg, code_request.phone_code_hash
     except PhoneNumberInvalidError:
         return False, "Invalid phone number. Check the country code and digits.", None
@@ -142,7 +164,7 @@ async def start_login_flow(
     except ApiIdInvalidError:
         return False, "Invalid API_ID or API_HASH in your configuration.", None
     except Exception as exc:
-        logger.exception("Failed to send login code to %s", clean_phone)
+        logger.exception("Failed to send login code to %s", _mask_phone(clean_phone))
         try:
             await client.disconnect()
         except Exception:
@@ -186,23 +208,13 @@ async def start_qr_login_flow(
 
     clear_in_flight_login(admin_user_id)
 
-    existing_accounts = db.list_forward_accounts()
-    existing_sessions = {a["session_name"] for a in existing_accounts}
-
-    counter = 1
-    session_name = f"{session_prefix}_{counter}"
-    while (
-        session_name in existing_sessions
-        or os.path.exists(os.path.join(base_dir, f"{session_name}.session"))
-    ):
-        counter += 1
-        session_name = f"{session_prefix}_{counter}"
-
+    session_name = next_forward_session_name(session_prefix=session_prefix, base_dir=base_dir)
     session_path = os.path.join(base_dir, session_name)
     client = create_forwarder_client(session_path, api_id, api_hash)
 
     try:
         await client.connect()
+        secure_file_permissions(f"{session_path}.session")
         qr_login = await client.qr_login()
         img = qrcode.make(qr_login.url)
         buf = io.BytesIO()
@@ -275,10 +287,10 @@ async def submit_login_code(
 
     try:
         await client.sign_in(phone=phone, code=clean_code, phone_code_hash=phone_code_hash)
-        logger.info("Successfully signed in account %s", phone)
+        logger.info("Successfully signed in account %s", _mask_phone(phone))
         return True, "SUCCESS", client
     except SessionPasswordNeededError:
-        logger.info("2FA password required for account %s", phone)
+        logger.info("2FA password required for account %s", _mask_phone(phone))
         return False, "2FA_REQUIRED", client
     except PhoneCodeExpiredError:
         return False, "The code has expired. Please try again.", None
@@ -287,7 +299,7 @@ async def submit_login_code(
     except FloodWaitError as exc:
         return False, f"Too many attempts: please wait {exc.seconds}s.", None
     except Exception as exc:
-        logger.warning("Code verification failed for %s: %s", phone, exc)
+        logger.warning("Code verification failed for %s: %s", _mask_phone(phone), exc)
         return False, f"Verification failed: {exc}", None
 
 
@@ -303,7 +315,7 @@ async def submit_login_2fa(
     client: TelegramClient = entry["client"]
     try:
         await client.sign_in(password=password.strip())
-        logger.info("Successfully authenticated 2FA for %s", entry.get("phone", "account"))
+        logger.info("Successfully authenticated 2FA for %s", _mask_phone(entry.get("phone")))
         return True, "SUCCESS", client
     except Exception as exc:
         logger.warning("2FA authentication failed: %s", exc)

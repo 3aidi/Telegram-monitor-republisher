@@ -462,6 +462,8 @@ _RETENTION_INFLIGHT_LISTING_STATUSES = (
     "approved",
     "claimed",
 )
+
+
 def purge_expired_data(
     max_age_hours: float, db_path: Optional[str] = None
 ) -> Dict[str, int]:

@@ -257,7 +257,7 @@ COUNTRY_EMOJI: Dict[str, int] = {
 # replaced with these document_ids on the next import and every published post
 # switches packs automatically. An empty dump keeps the legacy pack above.
 # ---------------------------------------------------------------------------
-FLAGS2024_DUMP: str = """1)🚩 [5294236848103643477]
+FLAGS2024_DUMP: str = """# 1)🚩 [5294236848103643477]
 2)🇦🇫 [5291937511591925566]
 3)🇦🇽 [5294077418917616055]
 4)🇦🇱 [5294202819077756005]

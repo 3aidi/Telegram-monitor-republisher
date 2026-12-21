@@ -335,14 +335,16 @@ def get_last_source_message_id(
             "SELECT COALESCE(MAX(source_message_id), 0) FROM listings WHERE supplier_id = ?",
             (supplier_id,),
         ).fetchone()
-        hwm_row = conn.execute(
-            "SELECT value FROM app_settings WHERE key = ?",
-            (f"{_SOURCE_HWM_PREFIX}{supplier_id}",),
-        ).fetchone()
-        try:
-            hwm = int(hwm_row["value"]) if hwm_row else 0
-        except (TypeError, ValueError):
-            hwm = 0
+        hwm_rows = conn.execute(
+            "SELECT value FROM app_settings WHERE key IN (?, ?)",
+            (f"{_SOURCE_HWM_PREFIX}{supplier_id}", f"src_hwm:{supplier_id}"),
+        ).fetchall()
+        hwm = 0
+        for hwm_row in hwm_rows:
+            try:
+                hwm = max(hwm, int(hwm_row["value"]))
+            except (TypeError, ValueError):
+                pass
         return max(int(row[0]), hwm)
 
 def find_recent_similar_listing(

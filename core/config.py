@@ -4,6 +4,27 @@ import os
 from typing import Optional
 
 
+def enforce_process_umask() -> None:
+    """Restrict newly created files (sessions, DB, logs) to owner-only on POSIX."""
+    if os.name == "posix":
+        try:
+            os.umask(0o077)
+        except OSError:
+            pass
+
+
+def secure_file_permissions(path: Optional[str]) -> None:
+    """Restrict existing sensitive session, database, or log files to 0600 on POSIX."""
+    if os.name != "posix" or not path:
+        return
+    for candidate in (path, f"{path}-wal", f"{path}-shm", f"{path}-journal"):
+        if os.path.exists(candidate):
+            try:
+                os.chmod(candidate, 0o600)
+            except OSError:
+                pass
+
+
 def get_required_env(key: str, default: Optional[str] = None) -> str:
     """Retrieve an environment variable or raise ValueError if unset."""
     val = os.environ.get(key, default)

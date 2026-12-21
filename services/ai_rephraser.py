@@ -11,6 +11,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import time
 import types
 from typing import Any, Optional
@@ -27,23 +28,7 @@ logger = logging.getLogger("ai_rephraser")
 
 _client = None
 _api_key: Optional[str] = None
-_model_name: str = os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b").strip() or "openai/gpt-oss-120b"
-_raw_temp = float(os.environ.get("GROQ_TEMPERATURE", "0.1") or 0.1)
-if _raw_temp > 0.3:
-    logger.warning("GROQ_TEMPERATURE (%.2f) exceeds allowed maximum 0.3; clamping to 0.3", _raw_temp)
-    _temperature = 0.3
-elif _raw_temp < 0.0:
-    _temperature = 0.0
-else:
-    _temperature = _raw_temp
-
-GROQ_TEMPERATURE = _temperature
-
 _model_resolution_failed = False
-_max_tokens: int = int(os.environ.get("GROQ_MAX_TOKENS", "1024") or 1024)
-_timeout: float = float(os.environ.get("GROQ_TIMEOUT", "15") or 15)
-_max_retries: int = int(os.environ.get("GROQ_MAX_RETRIES", "3") or 3)
-_max_concurrency: int = max(1, int(os.environ.get("GROQ_MAX_CONCURRENCY", "2") or 2))
 _semaphore = None
 
 # OpenRouter :free fallback — a zero-cost safety net for when Groq rate-limits,
@@ -51,18 +36,56 @@ _semaphore = None
 # OPENROUTER_MODEL in .env if a specific free model disappears.
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1/chat/completions"
 _openrouter_api_key: Optional[str] = None
-_openrouter_model: str = (
-    os.environ.get("OPENROUTER_MODEL", "nvidia/nemotron-3-super-120b-a12b:free").strip()
-    or "nvidia/nemotron-3-super-120b-a12b:free"
-)
-_openrouter_timeout: float = float(os.environ.get("OPENROUTER_TIMEOUT", "15") or 15)
-# Circuit breaker: after an OpenRouter failure we cool down before trying again
-# so a sustained Groq outage can't burn the ~50/day free quota in minutes.
-_openrouter_cooldown_seconds: float = float(
-    os.environ.get("OPENROUTER_COOLDOWN_SECONDS", "60") or 60
-)
 _openrouter_next_attempt_ts: float = 0.0  # 0 = no cooldown (monotonic clock)
-_ai_cache_ttl_hours: float = float(os.environ.get("AI_CACHE_TTL_HOURS", "48") or 48)
+
+_model_name: str = "openai/gpt-oss-120b"
+_temperature: float = 0.1
+GROQ_TEMPERATURE: float = 0.1
+_max_tokens: int = 1024
+_timeout: float = 15.0
+_max_retries: int = 3
+_max_concurrency: int = 2
+_openrouter_model: str = "nvidia/nemotron-3-super-120b-a12b:free"
+_openrouter_timeout: float = 15.0
+_openrouter_cooldown_seconds: float = 60.0
+_ai_cache_ttl_hours: float = 48.0
+
+
+def _reload_env_config() -> None:
+    """Read and clamp Groq/OpenRouter settings from environment variables."""
+    global _model_name, _temperature, GROQ_TEMPERATURE
+    global _max_tokens, _timeout, _max_retries, _max_concurrency
+    global _openrouter_api_key, _openrouter_model, _openrouter_timeout
+    global _openrouter_cooldown_seconds, _ai_cache_ttl_hours
+
+    _model_name = os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b").strip() or "openai/gpt-oss-120b"
+    raw_temp = float(os.environ.get("GROQ_TEMPERATURE", "0.1") or 0.1)
+    if raw_temp > 0.3:
+        logger.warning("GROQ_TEMPERATURE (%.2f) exceeds allowed maximum 0.3; clamping to 0.3", raw_temp)
+        _temperature = 0.3
+    elif raw_temp < 0.0:
+        _temperature = 0.0
+    else:
+        _temperature = raw_temp
+    GROQ_TEMPERATURE = _temperature
+
+    _max_tokens = int(os.environ.get("GROQ_MAX_TOKENS", "1024") or 1024)
+    _timeout = float(os.environ.get("GROQ_TIMEOUT", "15") or 15)
+    _max_retries = int(os.environ.get("GROQ_MAX_RETRIES", "3") or 3)
+    _max_concurrency = max(1, int(os.environ.get("GROQ_MAX_CONCURRENCY", "2") or 2))
+    _openrouter_api_key = (os.environ.get("OPENROUTER_API_KEY", "") or "").strip() or None
+    _openrouter_model = (
+        os.environ.get("OPENROUTER_MODEL", "nvidia/nemotron-3-super-120b-a12b:free").strip()
+        or "nvidia/nemotron-3-super-120b-a12b:free"
+    )
+    _openrouter_timeout = float(os.environ.get("OPENROUTER_TIMEOUT", "15") or 15)
+    _openrouter_cooldown_seconds = float(
+        os.environ.get("OPENROUTER_COOLDOWN_SECONDS", "60") or 60
+    )
+    _ai_cache_ttl_hours = float(os.environ.get("AI_CACHE_TTL_HOURS", "48") or 48)
+
+
+_reload_env_config()
 
 
 ANALYZE_PROMPT = """You are the ANALYSIS ENGINE of a PROFESSIONAL TELEGRAM RESELLER LISTING SYSTEM.
@@ -265,32 +288,8 @@ def init_groq(api_key: Optional[str] = None) -> bool:
     them too early silently ignored GROQ_TEMPERATURE/GROQ_MODEL/... from .env.
     """
     global _client, _api_key, _semaphore
-    global _model_name, _temperature, _max_tokens, _timeout, _max_retries, _max_concurrency
-    global _openrouter_api_key, _openrouter_model, _openrouter_timeout, _ai_cache_ttl_hours
-    global _openrouter_next_attempt_ts, _model_resolution_failed, _openrouter_cooldown_seconds
-    _model_name = os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b").strip() or "openai/gpt-oss-120b"
-    _raw_temp = float(os.environ.get("GROQ_TEMPERATURE", "0.1") or 0.1)
-    if _raw_temp > 0.3:
-        logger.warning("GROQ_TEMPERATURE (%.2f) exceeds allowed maximum 0.3; clamping to 0.3", _raw_temp)
-        _temperature = 0.3
-    elif _raw_temp < 0.0:
-        _temperature = 0.0
-    else:
-        _temperature = _raw_temp
-    _max_tokens = int(os.environ.get("GROQ_MAX_TOKENS", "1024") or 1024)
-    _timeout = float(os.environ.get("GROQ_TIMEOUT", "15") or 15)
-    _max_retries = int(os.environ.get("GROQ_MAX_RETRIES", "3") or 3)
-    _max_concurrency = max(1, int(os.environ.get("GROQ_MAX_CONCURRENCY", "2") or 2))
-    _openrouter_api_key = (os.environ.get("OPENROUTER_API_KEY", "") or "").strip() or None
-    _openrouter_model = (
-        os.environ.get("OPENROUTER_MODEL", "nvidia/nemotron-3-super-120b-a12b:free").strip()
-        or "nvidia/nemotron-3-super-120b-a12b:free"
-    )
-    _openrouter_timeout = float(os.environ.get("OPENROUTER_TIMEOUT", "15") or 15)
-    _ai_cache_ttl_hours = float(os.environ.get("AI_CACHE_TTL_HOURS", "48") or 48)
-    _openrouter_cooldown_seconds = float(
-        os.environ.get("OPENROUTER_COOLDOWN_SECONDS", "60") or 60
-    )
+    global _openrouter_next_attempt_ts, _model_resolution_failed
+    _reload_env_config()
     _openrouter_next_attempt_ts = 0.0
     _api_key = api_key or os.environ.get("GROQ_API_KEY", "")
     if not _api_key:
@@ -430,7 +429,13 @@ async def analyze_message(raw_text: str) -> Optional[dict]:
     if not text:
         return None
 
-    prompt = ANALYZE_PROMPT.format(text=text[:4000])
+    safe_text = re.sub(
+        r"</?\s*supplier_message\b[^>]*>",
+        "[supplier_message]",
+        text[:4000],
+        flags=re.IGNORECASE,
+    )
+    prompt = ANALYZE_PROMPT.format(text=safe_text)
 
     # Cache lookup before any network call: identical listing content (same
     # normalized text + price) is never re-analyzed by the model — this is what
