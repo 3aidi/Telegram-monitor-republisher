@@ -9,6 +9,7 @@ string so the caller can log the exact rule that skipped a message.
 import logging
 import os
 import re
+import unicodedata
 from typing import Optional, Set
 import emoji
 import db
@@ -92,7 +93,7 @@ PLATFORM_CATEGORIES = {
 
 def detect_platform_from_text(text: str) -> Optional[str]:
     """Extract platform name from text matching known platforms or WTB/WTS/Need heuristics."""
-    t = (text or "").lower()
+    t = unicodedata.normalize("NFKC", text or "").lower()
     # 1. Exact match against known platforms list
     for p in sorted(KNOWN_PLATFORMS, key=len, reverse=True):
         if re.search(rf"\b{re.escape(p)}\b", t):
@@ -128,8 +129,8 @@ def check_category_blocked(text: str, platform: Optional[str] = None, blocked_ca
     if not cats:
         return None
 
-    t = (text or "").lower()
-    p = (platform or "").lower() or detect_platform_from_text(t) or ""
+    t = unicodedata.normalize("NFKC", text or "").lower()
+    p = unicodedata.normalize("NFKC", platform or "").lower() or detect_platform_from_text(t) or ""
 
     for cat in cats:
         if cat == "kyc":
@@ -302,7 +303,7 @@ def contains_blocked_keyword(text: str) -> Optional[str]:
     This mirrors the AI's ``blocked`` signal so the deterministic fallback
     (AI down) keeps risky content in the manual-review queue.
     """
-    t = (text or "").strip().lower()
+    t = unicodedata.normalize("NFKC", text or "").strip().lower()
     if not t:
         return None
     for pattern in _BLOCKED_PATTERNS:
@@ -342,7 +343,7 @@ _PAYMENT_PROOF_PATTERNS = [
 
 def detect_payment_proof(text: str) -> Optional[str]:
     """Return the matched payment-proof pattern, or None when it's a normal message."""
-    t = (text or "").strip()
+    t = unicodedata.normalize("NFKC", text or "").strip()
     if not t:
         return None
     for pattern in _PAYMENT_PROOF_PATTERNS:

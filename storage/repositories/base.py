@@ -9,6 +9,8 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any, Callable, Optional
 
+from core.config import secure_file_permissions
+
 
 
 DEFAULT_DB_PATH = os.environ.get("DB_PATH", "monitor.db")
@@ -74,6 +76,8 @@ def get_db_connection(db_path: Optional[str] = None) -> sqlite3.Connection:
     # SQLite does NOT enforce foreign keys by default; enable per connection so
     # supplier_id/listing_id references are actually validated (DB-1).
     conn.execute("PRAGMA foreign_keys = ON;")
+    if path != ":memory:":
+        secure_file_permissions(path)
     return conn
 
 def _commit_with_retry(conn, retries: int = 5, base_delay: float = 0.1) -> None:
@@ -795,6 +799,7 @@ def backup_database(
         with sqlite3.connect(path) as src_conn:
             with sqlite3.connect(dest_path) as dst_conn:
                 src_conn.backup(dst_conn, pages=100)
+        secure_file_permissions(dest_path)
 
         if retention_days > 0:
             cutoff = time.time() - (retention_days * 86400)

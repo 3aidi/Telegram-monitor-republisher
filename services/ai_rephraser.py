@@ -11,6 +11,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import time
 import types
 from typing import Any, Optional
@@ -430,7 +431,13 @@ async def analyze_message(raw_text: str) -> Optional[dict]:
     if not text:
         return None
 
-    prompt = ANALYZE_PROMPT.format(text=text[:4000])
+    safe_text = re.sub(
+        r"</?\s*supplier_message\b[^>]*>",
+        "[supplier_message]",
+        text[:4000],
+        flags=re.IGNORECASE,
+    )
+    prompt = ANALYZE_PROMPT.format(text=safe_text)
 
     # Cache lookup before any network call: identical listing content (same
     # normalized text + price) is never re-analyzed by the model — this is what

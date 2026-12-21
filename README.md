@@ -263,7 +263,7 @@ python test_system.py
 
 # to update code on server with libs updates
 
-ssh -i .\tele-monitor.pem ubuntu@18.212.32.72
+ssh -i .\tele-monitor.pem ubuntu@<your-ec2-ip>
 cd tele-monitor
 venv/bin/pip install <package-name>
 sudo systemctl restart tele-monitor

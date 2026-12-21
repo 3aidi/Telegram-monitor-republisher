@@ -8,7 +8,7 @@ from typing import Optional
 
 # ═══════════════════════════ COMMON ═══════════════════════════
 LINE = "━━━━━━━━━━━━━━"
-ACCESS_DENIED = "⚠️ Access denied , please contact admin @elaidi "
+ACCESS_DENIED = "⛔ Unauthorized access."
 UNAUTHORIZED = "⛔ Unauthorized"
 UNKNOWN_ACTION = "Unknown action"
 CANCELLED = "Cancelled"

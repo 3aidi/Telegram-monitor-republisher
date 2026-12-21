@@ -410,7 +410,9 @@ async def _alert_stuck_workers(bot_client: Optional[TelegramClient]) -> None:
             logger.exception("Could not send stuck-worker alert for %s", name)
 
 
+from core.config import enforce_process_umask, secure_file_permissions
 from core.runtime import (
+    SecretRedactingFilter,
     format_destination_health_report as _format_destination_health_report,
     leave_destination_chat,
     check_can_write_to_destination,
@@ -517,6 +519,8 @@ file_handler = RotatingFileHandler(
     LOG_FILE, maxBytes=5 * 1024 * 1024, backupCount=5, encoding="utf-8"
 )
 file_handler.setFormatter(formatter)
+file_handler.addFilter(SecretRedactingFilter())
+secure_file_permissions(LOG_FILE)
 logger.addHandler(file_handler)
 
 # Route admin_bot logs to file and console (also fixes the admin_bot INFO level)
@@ -3189,6 +3193,50 @@ async def rephrase_unpublished() -> None:
     )
 
 
+async def _is_trusted_group_adder(event, self_id: int) -> Tuple[bool, Optional[int]]:
+    """Verify whether a `user_added` ChatAction was initiated by a trusted account.
+
+    Returns (is_trusted, adder_id). Self-joins (`event.user_joined`) bypass this check.
+    For `event.user_added`, only `self_id`, `ADMIN_USER_ID`, `user_client`, or another
+    connected forwarder account in `forward_clients_pool` is trusted to trigger
+    auto-registration and multi-account cascading joins (S1).
+    """
+    adder_id: Optional[int] = None
+    added_by = getattr(event, "added_by", None)
+    if added_by is not None:
+        adder_id = getattr(added_by, "id", None)
+    if adder_id is None:
+        action_msg = getattr(event, "action_message", None)
+        if action_msg is not None:
+            adder_id = getattr(action_msg, "sender_id", None)
+            if adder_id is None:
+                from_id = getattr(action_msg, "from_id", None)
+                adder_id = getattr(from_id, "user_id", None)
+    if adder_id is None:
+        return False, None
+
+    trusted_ids = {int(self_id)}
+    if ADMIN_USER_ID:
+        trusted_ids.add(int(ADMIN_USER_ID))
+    if int(adder_id) in trusted_ids:
+        return True, int(adder_id)
+
+    candidates = list(forward_clients_pool)
+    user_cl = getattr(admin_bot, "user_client_ref", None)
+    if user_cl is not None and user_cl not in candidates:
+        candidates.append(user_cl)
+    for cl in candidates:
+        if cl and (not hasattr(cl, "is_connected") or cl.is_connected()):
+            try:
+                cl_me = await cl.get_me()
+                cl_id = getattr(cl_me, "id", None)
+                if cl_id is not None and int(cl_id) == int(adder_id):
+                    return True, int(adder_id)
+            except Exception:
+                pass
+    return False, int(adder_id)
+
+
 def attach_forward_client_listeners(
     forward_client: TelegramClient, bot_client: Optional[TelegramClient] = None
 ) -> None:
@@ -3201,6 +3249,15 @@ def attach_forward_client_listeners(
                 users = getattr(event, "users", None) or []
                 user_ids = [getattr(u, "id", None) for u in users] if users else []
                 if event.user_id == me.id or me.id in user_ids:
+                    if event.user_added and not event.user_joined:
+                        trusted, adder_id = await _is_trusted_group_adder(event, me.id)
+                        if not trusted:
+                            logger.warning(
+                                "Ignoring untrusted third-party group add (added_by=%s) on forward client; "
+                                "skipping destination auto-registration and pool cascade.",
+                                adder_id,
+                            )
+                            return
                     chat = await event.get_chat()
                     await handle_joined_destination_group(forward_client, chat, bot_client)
         except Exception:
@@ -3220,6 +3277,7 @@ async def _prewarm_dialogs_cache(client: TelegramClient, limit: int, label: str)
 
 
 async def main() -> None:
+    enforce_process_umask()
     _validate_config()
     # MIGRATION-1: init_db is the only startup step that is not individually
     # guarded. If it raises, the process dies before the listener connects and
@@ -3358,6 +3416,7 @@ async def main() -> None:
 
     # Start bot and user clients concurrently for instant connection
     await asyncio.gather(_start_admin_bot(), user_client.start())
+    secure_file_permissions(f"{SESSION_NAME}.session")
 
     # Task 8 & 7: Concurrent checks (Telegram Premium + Groq model)
     async def _check_user_premium() -> None:
@@ -3420,6 +3479,7 @@ async def main() -> None:
         try:
             fc = TelegramClient(s_name, API_ID, API_HASH)
             await fc.connect()
+            secure_file_permissions(f"{s_name}.session")
             if not await fc.is_user_authorized():
                 logger.warning("Forward client session %s is not authorized; skipping.", s_name)
                 await fc.disconnect()

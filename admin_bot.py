@@ -21,6 +21,7 @@ import db
 import parser
 import publish_guard
 import texts
+from core.config import enforce_process_umask, secure_file_permissions
 
 load_dotenv()
 
@@ -36,6 +37,9 @@ CONTACT_USERNAME = os.environ.get("CONTACT_USERNAME", "")
 
 def sync_dest_channel_to_env(channel: str, env_path: Optional[str] = None) -> bool:
     """Update or append DEST_CHANNEL in .env file if it exists."""
+    clean_channel = str(channel or "").replace("\r", "").replace("\n", "").strip()
+    if not clean_channel:
+        return False
     if env_path is None:
         if getattr(db, "DEFAULT_DB_PATH", "monitor.db") != "monitor.db":
             return False
@@ -49,12 +53,12 @@ def sync_dest_channel_to_env(channel: str, env_path: Optional[str] = None) -> bo
         new_lines = []
         for line in lines:
             if re.match(r"^\s*DEST_CHANNEL\s*=", line):
-                new_lines.append(f"DEST_CHANNEL={channel}\n")
+                new_lines.append(f"DEST_CHANNEL={clean_channel}\n")
                 found = True
             else:
                 new_lines.append(line)
         if not found:
-            new_lines.append(f"\nDEST_CHANNEL={channel}\n")
+            new_lines.append(f"\nDEST_CHANNEL={clean_channel}\n")
         with open(env_path, "w", encoding="utf-8") as f:
             f.writelines(new_lines)
         return True
@@ -1194,7 +1198,10 @@ def _supplier_ref_from_text(text: str) -> Tuple[Optional[str], Optional[int]]:
         ref = m.group(1)
     if ref.lstrip("-").isdigit():
         return str(int(ref)), int(ref)
-    return ref.lstrip("@").lower(), None
+    candidate = ref.lstrip("@").lower()
+    if not re.fullmatch(r"[a-z0-9_]{1,64}", candidate):
+        return None, None
+    return candidate, None
 
 
 def _source_status_icon(s: dict) -> str:
@@ -2398,6 +2405,8 @@ async def _execute_sold(
 def setup_admin_handlers(bot: TelegramClient) -> None:
     """Register command and callback handlers for the admin bot."""
 
+    _unauth_reply_ts: Dict[int, float] = {}
+
     async def check_admin(event) -> bool:
         if event.sender_id != ADMIN_USER_ID:
             logger.warning(
@@ -2405,10 +2414,14 @@ def setup_admin_handlers(bot: TelegramClient) -> None:
                 event.sender_id,
                 ADMIN_USER_ID,
             )
-            await event.reply(
-                texts.ACCESS_DENIED.format(user_id=event.sender_id)
-            )
-            return False
+            now = time.monotonic()
+            last = _unauth_reply_ts.get(event.sender_id, 0.0)
+            if now - last >= 60.0:
+                if len(_unauth_reply_ts) > 500:
+                    _unauth_reply_ts.clear()
+                _unauth_reply_ts[event.sender_id] = now
+                await event.reply(texts.ACCESS_DENIED)
+            raise events.StopPropagation
         return True
 
     @bot.on(events.NewMessage(pattern=r"^(?:/start|/help|/home|/menu|🏠 Home|❓ Help)"))
@@ -4667,6 +4680,10 @@ def setup_admin_handlers(bot: TelegramClient) -> None:
         if state["step"] == "add_fwd_code":
             import services.forwarders_manager as fwd_mgr
             wait_msg = await event.reply("Verifying...")
+            try:
+                await event.delete()
+            except Exception:
+                pass
             ok, status, client = await fwd_mgr.submit_login_code(ADMIN_USER_ID, text)
             if status == "2FA_REQUIRED":
                 _wizard_state[ADMIN_USER_ID] = {"step": "add_fwd_password"}
@@ -4711,6 +4728,10 @@ def setup_admin_handlers(bot: TelegramClient) -> None:
         if state["step"] == "add_fwd_password":
             import services.forwarders_manager as fwd_mgr
             wait_msg = await event.reply("Verifying...")
+            try:
+                await event.delete()
+            except Exception:
+                pass
             ok, status, client = await fwd_mgr.submit_login_2fa(ADMIN_USER_ID, text)
             if not ok:
                 await wait_msg.edit(
@@ -4822,6 +4843,7 @@ async def create_admin_bot_client() -> TelegramClient:
     `python admin_bot.py` standalone entry point was removed: without a user
     client its approve taps could only queue listings, never publish them.
     """
+    enforce_process_umask()
     db.init_db()
     if not BOT_TOKEN:
         raise ValueError("BOT_TOKEN is required in .env for admin bot")
@@ -4830,6 +4852,7 @@ async def create_admin_bot_client() -> TelegramClient:
 
     bot = TelegramClient("admin_bot_session", API_ID, API_HASH)
     await bot.start(bot_token=BOT_TOKEN)
+    secure_file_permissions("admin_bot_session.session")
     setup_admin_handlers(bot)
 
     # Register command menu with Telegram so it appears in the Menu button
