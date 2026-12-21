@@ -175,6 +175,37 @@ SKIP_DIGEST_MAX_CARDS = 10
 _skip_digest_last_sent = 0.0
 _skip_digest_task: Optional[asyncio.Task] = None
 
+# TASK-1: fire-and-forget jobs (QR-login watchers, destination auto-join runs)
+# keep a strong reference here so the event loop can never drop them early and
+# shutdown can cancel whatever is still running instead of leaking orphans.
+_background_tasks: "set[asyncio.Task]" = set()
+
+
+def _spawn_background(coro) -> asyncio.Task:
+    """Create a tracked background task.
+
+    Unlike a bare ``asyncio.create_task`` the task is referenced by a module
+    set until it finishes, and ``cancel_tracked_background_tasks`` cancels
+    anything still running at shutdown (TASK-1).
+    """
+    task = asyncio.create_task(coro)
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
+    return task
+
+
+def cancel_tracked_background_tasks() -> List[asyncio.Task]:
+    """Cancel every still-running tracked background task.
+
+    Returns the cancelled tasks so the caller (main shutdown) can await them
+    and their cleanup code runs before the clients disconnect (TASK-1).
+    """
+    pending = [t for t in list(_background_tasks) if not t.done()]
+    for t in pending:
+        t.cancel()
+    return pending
+
+
 # Inbox review session: the card currently on screen shows its position as
 # "1/4", "2/4", … where the total is snapshotted when the inbox opens (/pending)
 # and "done" counts cards already shown. Falls back to "N remaining" when a new
@@ -241,6 +272,44 @@ def remove_forward_client(client: TelegramClient) -> None:
     forward_client_ref = forward_clients_ref[0] if forward_clients_ref else None
 
 
+def forwarder_identity(client) -> Optional[str]:
+    """Stable identity for a forwarder account: its Telethon session name.
+
+    Recorded on each forwarding row (forwardings.forwarded_by) by the forward
+    worker, so SOLD cleanup can delete a copy with the account that sent it.
+    Returns None when the name cannot be read (mocks, anonymous clients); the
+    caller then falls back to the first pool account.
+    """
+    if client is None:
+        return None
+    try:
+        filename = getattr(getattr(client, "session", None), "filename", None)
+    except Exception:
+        filename = None
+    if filename:
+        name = os.path.splitext(os.path.basename(str(filename)))[0]
+        if name:
+            return name
+    for attr in ("session_name", "name"):
+        try:
+            value = getattr(client, attr, None)
+        except Exception:
+            value = None
+        if isinstance(value, str) and value:
+            return value
+    return None
+
+
+def _forward_client_for_identity(identity: Optional[str]) -> Optional[TelegramClient]:
+    """Return the live forwarder client whose session name is ``identity``."""
+    if not identity:
+        return None
+    for client in list(forward_clients_ref):
+        if client is not None and forwarder_identity(client) == identity:
+            return client
+    return None
+
+
 async def send_approval_prompt(
     bot_client: TelegramClient,
     admin_id: int,
@@ -291,7 +360,7 @@ async def send_approval_prompt(
 
     text = texts.REVIEW_CARD.format(
         header=header,
-        source=_pretty_source(listing.get("supplier_username"), listing.get("supplier_display_name")),
+        source=_esc_md(_pretty_source(listing.get("supplier_username"), listing.get("supplier_display_name"))),
         platform=platform_display,
         price=price_info,
         content=content_section,
@@ -329,9 +398,9 @@ async def send_review_notification(
 ) -> None:
     """Notification-only card alerting admin that an unclassified message was routed to the manual review queue."""
     listing_id = listing["id"]
-    src = _pretty_source(
+    src = _esc_md(_pretty_source(
         listing.get("supplier_username"), listing.get("supplier_display_name")
-    )
+    ))
     src_disp = src if src and src != "?" else "Unknown"
     platform = (listing.get("platform_name") or listing.get("game_name") or "—").title()
     review_reason = listing.get("_review_reason") or "unclassified"
@@ -419,7 +488,7 @@ async def send_published_alert(
     platform = (listing.get("platform_name") or listing.get("game_name") or "")[:60]
     post_disp = texts.PUBLISHED_POST.format(n=post_number) if post_number is not None else texts.PUBLISHED_LISTING.format(id=listing_id)
     platform_disp = platform.title() if platform else texts.PLATFORM_UNKNOWN
-    src = _pretty_source(listing.get("supplier_username"), listing.get("supplier_display_name"))
+    src = _esc_md(_pretty_source(listing.get("supplier_username"), listing.get("supplier_display_name")))
 
     raw = (listing.get("clean_text") or listing.get("raw_text") or "").strip()
     if raw:
@@ -488,7 +557,7 @@ def _skip_notification(k: dict) -> Tuple[str, List[List[object]]]:
     Re-review button (and a source-link button when the supplier's channel
     resolves to a t.me URL) so it is actionable without being a big card.
     """
-    src = _pretty_source(k.get("channel_username"), k.get("display_name")) or "?"
+    src = _esc_md(_pretty_source(k.get("channel_username"), k.get("display_name"))) or "?"
     listing_part = f" — Listing #{k['listing_id']}" if k.get("listing_id") else ""
     reason = k.get("reason", "unknown")
     text = (
@@ -566,9 +635,9 @@ async def send_skipped_alert(
             return
         dropped = sorted(suppressed + [listing_id])
         dropped_text = " ".join(f"#{i}" for i in dropped if i is not None)
-        src = _pretty_source(
+        src = _esc_md(_pretty_source(
             listing.get("supplier_username"), listing.get("supplier_display_name")
-        )
+        ))
         text = texts.DUP_BURST.format(
             winner=winner_id,
             source=src,
@@ -594,9 +663,9 @@ async def send_skipped_alert(
     else:
         label = _SKIP_REASON_LABELS.get(reason, reason)
         human_desc = _HUMAN_SKIP_REASONS.get(reason, label.replace("_", " ").title())
-        src = _pretty_source(
+        src = _esc_md(_pretty_source(
             listing.get("supplier_username"), listing.get("supplier_display_name")
-        )
+        ))
         src_disp = src if src and src != "?" else "Unknown"
         lid_disp = f"#{listing_id}" if listing_id else "N/A"
         platform = (listing.get("platform_name") or listing.get("game_name") or "—").title()
@@ -1097,6 +1166,21 @@ _drafts: Dict[int, str] = PersistentDict(prefix="draft:")
 _last_deleted_header: Optional[dict] = None
 
 
+def _esc_md(text: Optional[str]) -> str:
+    """Escape legacy-Markdown metacharacters in a dynamic value (MD-1).
+
+    Supplier display names, channel titles and usernames are user-controlled
+    and routinely contain _ * [ ` characters. Interpolated raw into a message
+    sent with parse_mode='markdown' they create unintended entities or make
+    Telegram reject the card, and the notification is lost. Use this on names
+    bound for message TEXT only; button labels do not parse Markdown.
+    """
+    out = str(text or "")
+    for ch in ("\\", "_", "*", "[", "`"):
+        out = out.replace(ch, "\\" + ch)
+    return out
+
+
 def _pretty_source(username: Optional[str], display_name: Optional[str] = None) -> str:
     """Friendly source label for admin messages.
 
@@ -1204,7 +1288,7 @@ async def _edit_supplier_menu(event, s: dict) -> None:
     """Render the supplier detail menu (used by the detail view and after toggle)."""
     sid = s["id"]
     icon = _source_status_icon(s)
-    handle = _pretty_source(s.get("channel_username"), s.get("display_name"))
+    handle = _esc_md(_pretty_source(s.get("channel_username"), s.get("display_name")))
     toggle_label = texts.BTN_PAUSE_ITEM if s["active"] else texts.BTN_RESUME_ITEM
     if not s.get("channel_id"):
         status_line = texts.SOURCE_UNRESOLVED
@@ -2004,7 +2088,7 @@ def _status_report_text() -> str:
 
     supplier_lines = []
     for s in stats["supplier_breakdown"]:
-        handle = _pretty_source(s.get("channel_username"), s.get("supplier_display_name"))
+        handle = _esc_md(_pretty_source(s.get("channel_username"), s.get("supplier_display_name")))
         supplier_lines.append(
             texts.STATUS_SUPPLIER_LINE.format(
                 name=handle,
@@ -2227,7 +2311,7 @@ def _post_card(post: dict) -> Tuple[str, List[List[object]]]:
     screen's 'Search Post' button)."""
     post_number = post.get("post_number")
     platform = (post.get("platform_name") or post.get("game_name") or "?").title()
-    supplier = _pretty_source(post.get("supplier_username"), post.get("supplier_display_name"))
+    supplier = _esc_md(_pretty_source(post.get("supplier_username"), post.get("supplier_display_name")))
     if not supplier or supplier == "?":
         supplier = f"channel {post.get('supplier_channel_id')}"
     lines = texts.POST_CARD.format(
@@ -2324,7 +2408,12 @@ async def _execute_sold(
     # 2. Cancel pending forwardings
     await db.run_async(db.cancel_pending_forwardings_for_listing, actual_id)
 
-    # 3. Delete forwarded messages from destination groups (cascading across forwarder pool)
+    # 3. Delete forwarded messages from destination groups. Each copy goes with
+    #    the SAME forwarder account that sent it (forwardings.forwarded_by):
+    #    a group member cannot delete another account's message, so deleting
+    #    everything with the first pool account left copies behind as soon as
+    #    the pool had more than one (DEST-ROUTE). Rows recorded before v15 have
+    #    no account and fall back to the first connected pool account.
     fwds = await db.run_async(db.get_forwardings_for_listing, actual_id)
     del_senders: List[TelegramClient] = []
     for fc in list(forward_clients_ref):
@@ -2348,47 +2437,63 @@ async def _execute_sold(
         del_senders.append(event.client)
 
     deleted_count = 0
-    if del_senders:
-        for f in fwds:
-            if f.get("status") == "forwarded":
-                dest_chat = f.get("destination_chat_id")
-                base_msg_id = f.get("destination_message_id")
-                if not dest_chat:
-                    continue
-                to_peer = db.to_peer_reference(dest_chat)
-                last_del_err = None
-                deleted_this = False
-                for cand_sender in del_senders:
-                    dest_msg_id = base_msg_id
-                    if not dest_msg_id and hasattr(cand_sender, "get_messages"):
-                        try:
-                            msgs = await cand_sender.get_messages(to_peer, limit=25)
-                            for m in msgs:
-                                fwd_header = getattr(m, "fwd_from", None)
-                                if fwd_header and getattr(fwd_header, "channel_post", None) == published_msg_id:
-                                    dest_msg_id = getattr(m, "id", None)
-                                    break
-                        except Exception:
-                            pass
-                    if not dest_msg_id or not hasattr(cand_sender, "delete_messages"):
-                        continue
-                    try:
-                        res = await cand_sender.delete_messages(to_peer, [dest_msg_id])
-                        pts_count = (
-                            getattr(res[0], "pts_count", None)
-                            if isinstance(res, (list, tuple)) and res
-                            else getattr(res, "pts_count", None)
-                        )
-                        if pts_count == 0 and len(del_senders) > 1:
-                            continue
-                        deleted_count += 1
-                        deleted_this = True
-                        logger.info("Deleted forwarded msg %s from %s for sold post #%s", dest_msg_id, dest_chat, post_num)
+    for f in fwds:
+        if f.get("status") != "forwarded":
+            continue
+        dest_chat = f.get("destination_chat_id")
+        dest_msg_id = f.get("destination_message_id")
+        if not dest_chat:
+            continue
+        row_sender = _forward_client_for_identity(f.get("forwarded_by"))
+        if row_sender is not None and not getattr(row_sender, "is_connected", lambda: False)():
+            row_sender = None
+        if row_sender is None:
+            row_sender = del_senders[0] if del_senders else None
+        if row_sender is None:
+            logger.warning(
+                "No forwarder account available to delete the copy in %s for sold post #%s (sent by %r)",
+                dest_chat,
+                post_num,
+                f.get("forwarded_by"),
+            )
+            continue
+        to_peer = db.to_peer_reference(dest_chat)
+        if not dest_msg_id and hasattr(row_sender, "get_messages"):
+            try:
+                msgs = await row_sender.get_messages(to_peer, limit=25)
+                for m in msgs:
+                    fwd_header = getattr(m, "fwd_from", None)
+                    if fwd_header and getattr(fwd_header, "channel_post", None) == published_msg_id:
+                        dest_msg_id = getattr(m, "id", None)
                         break
-                    except Exception as del_err:
-                        last_del_err = del_err
-                if not deleted_this and last_del_err is not None:
-                    logger.warning("Could not delete forwarded msg %s from %s: %s", base_msg_id, dest_chat, last_del_err)
+            except Exception:
+                pass
+        if dest_msg_id:
+            # The account that sent the copy goes first; if it cannot delete
+            # (not author / no rights), fail over across the rest of the pool.
+            candidates = [row_sender] + [c for c in del_senders if c is not row_sender]
+            deleted_this = False
+            last_del_err = None
+            for cand in candidates:
+                if not hasattr(cand, "delete_messages"):
+                    continue
+                try:
+                    res = await cand.delete_messages(to_peer, [dest_msg_id])
+                    pts_count = (
+                        getattr(res[0], "pts_count", None)
+                        if isinstance(res, (list, tuple)) and res
+                        else getattr(res, "pts_count", None)
+                    )
+                    if pts_count == 0 and len(candidates) > 1:
+                        continue
+                    deleted_count += 1
+                    deleted_this = True
+                    logger.info("Deleted forwarded msg %s from %s for sold post #%s", dest_msg_id, dest_chat, post_num)
+                    break
+                except Exception as del_err:
+                    last_del_err = del_err
+            if not deleted_this and last_del_err is not None:
+                logger.warning("Could not delete forwarded msg %s from %s: %s", dest_msg_id, dest_chat, last_del_err)
 
     # 4. Mark listing as sold in DB & audit log
     await db.run_async(db.mark_listing_sold, actual_id)
@@ -2427,7 +2532,7 @@ async def _activate_authenticated_forwarder(bot: TelegramClient) -> Optional[str
         main_mod.forward_clients_pool.append(new_cl)
     if hasattr(main_mod, "attach_forward_client_listeners"):
         main_mod.attach_forward_client_listeners(new_cl, bot)
-    asyncio.create_task(
+    _spawn_background(
         fwd_mgr.auto_join_destinations_for_client(
             new_cl, bot_client=bot, admin_user_id=ADMIN_USER_ID, user_client=user_client_ref
         )
@@ -3434,7 +3539,7 @@ def setup_admin_handlers(bot: TelegramClient) -> None:
             if not s:
                 await event.answer(texts.SOURCE_NOT_FOUND, alert=True)
                 return
-            handle = _pretty_source(s.get("channel_username"), s.get("display_name"))
+            handle = _esc_md(_pretty_source(s.get("channel_username"), s.get("display_name")))
             await _message_delete_send(
                 event,
                 texts.SOURCE_DELETE_ASK.format(name=handle),
@@ -3468,7 +3573,7 @@ def setup_admin_handlers(bot: TelegramClient) -> None:
             try:
                 await event.client.send_message(
                     ADMIN_USER_ID,
-                    texts.SOURCE_DELETED.format(name=_pretty_source(s.get('channel_username'), s.get('display_name'))),
+                    texts.SOURCE_DELETED.format(name=_esc_md(_pretty_source(s.get('channel_username'), s.get('display_name')))),
                     parse_mode="markdown",
                 )
             except Exception:
@@ -3800,7 +3905,7 @@ def setup_admin_handlers(bot: TelegramClient) -> None:
                         parse_mode="markdown",
                     )
 
-            asyncio.create_task(_watch_qr())
+            _spawn_background(_watch_qr())
             return
 
         if data_str == "fwdjoin:all":
@@ -3821,7 +3926,7 @@ def setup_admin_handlers(bot: TelegramClient) -> None:
             import services.forwarders_manager as fwd_mgr
             shared_status = status_msg if len(conn_fcs) == 1 else None
             for fc in conn_fcs:
-                asyncio.create_task(
+                _spawn_background(
                     fwd_mgr.auto_join_destinations_for_client(
                         fc,
                         bot_client=event.client,
@@ -4040,7 +4145,7 @@ def setup_admin_handlers(bot: TelegramClient) -> None:
                     ADMIN_USER_ID,
                     texts.PREVIEW_FULL.format(
                         id=listing_id,
-                        source=_pretty_source(listing.get('supplier_username'), listing.get('supplier_display_name')),
+                        source=_esc_md(_pretty_source(listing.get('supplier_username'), listing.get('supplier_display_name'))),
                         status=listing['status'],
                         text=preview_text,
                     ),
@@ -4615,8 +4720,27 @@ def setup_admin_handlers(bot: TelegramClient) -> None:
         prompt_message_id = state.get("prompt_message_id")
         _wizard_state.pop(ADMIN_USER_ID, None)
 
+        # Login codes and 2FA passwords must not stay in the chat history:
+        # delete the message that carried the secret as soon as we have it.
+        if state["step"] in ("add_fwd_code", "add_fwd_password"):
+            try:
+                await event.delete()
+            except Exception:
+                logger.warning("Could not delete the message carrying a login secret", exc_info=True)
+
         if state["step"] == "add":
             await _run_add_supplier_flow(event, text)
+            return
+
+        # WIZ-1: while the "Add anyway?" confirmation is up, a typed reply is the
+        # admin correcting the reference — retry the resolution with it instead
+        # of swallowing the message and dropping the wizard silently.
+        if state["step"] == "add_confirm_unresolved":
+            await _run_add_supplier_flow(event, text)
+            return
+
+        if state["step"] == "adddest_confirm_unresolved":
+            await _run_add_destination_flow(event, text)
             return
 
         if state["step"] == "dest_set_link":
@@ -4711,10 +4835,6 @@ def setup_admin_handlers(bot: TelegramClient) -> None:
         if state["step"] == "add_fwd_code":
             import services.forwarders_manager as fwd_mgr
             wait_msg = await event.reply("Verifying...")
-            try:
-                await event.delete()
-            except Exception:
-                pass
             ok, status, client = await fwd_mgr.submit_login_code(ADMIN_USER_ID, text)
             if status == "2FA_REQUIRED":
                 _wizard_state[ADMIN_USER_ID] = {"step": "add_fwd_password"}
@@ -4746,10 +4866,6 @@ def setup_admin_handlers(bot: TelegramClient) -> None:
         if state["step"] == "add_fwd_password":
             import services.forwarders_manager as fwd_mgr
             wait_msg = await event.reply("Verifying...")
-            try:
-                await event.delete()
-            except Exception:
-                pass
             ok, status, client = await fwd_mgr.submit_login_2fa(ADMIN_USER_ID, text)
             if not ok:
                 await wait_msg.edit(

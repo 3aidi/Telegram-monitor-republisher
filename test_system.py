@@ -2,6 +2,7 @@
 
 import os
 import sqlite3
+import shutil
 import tempfile
 import time
 import unittest
@@ -5054,14 +5055,22 @@ class TestPhase5Handlers(unittest.TestCase):
         async def _run():
             self._add_destination()
             lid = self._add_listing(status="approved")
-            await self._drain_worker_once(self.user_client)
+            # The order line is rendered from CONTACT_USERNAME, which is empty
+            # unless the deployment sets it. Pin it here so the assertion below
+            # does not depend on the environment the tests happen to run in.
+            old_contact = self.main_mod.CONTACT_USERNAME
+            self.main_mod.CONTACT_USERNAME = "@buyer"
+            try:
+                await self._drain_worker_once(self.user_client)
+            finally:
+                self.main_mod.CONTACT_USERNAME = old_contact
 
             row = db.get_listing_by_id(lid)
             self.assertEqual(row["status"], "published")
             self.assertEqual(len(self.user_client.sent), 1, "exactly one send")
             sent_text = self.user_client.sent[0]["text"]
             self.assertIn("DM", sent_text, "price must surface as DM, never as a number")
-            self.assertIn("Contact", sent_text)
+            self.assertIn("Contact  : @buyer", sent_text)
             self.assertNotRegex(sent_text, r"Price\s*\d",
                                 "the structured price line must never carry a number")
             self.assertEqual(len(self._forward_rows(lid)), 1,
@@ -6751,6 +6760,336 @@ class MainChannelConfigTests(unittest.TestCase):
             admin_bot.DEST_CHANNEL = old_dest
             admin_bot.set_user_client(None)
             admin_bot.set_forward_client(None)
+
+    def test_migration_v15_adds_forwarded_by(self):
+        """A pre-v15 DB gains forwardings.forwarded_by; the marker reaches 15."""
+        mig_db = "test_migration_v15.db"
+        for suffix in ("", "-wal", "-shm"):
+            if os.path.exists(mig_db + suffix):
+                os.remove(mig_db + suffix)
+        conn = sqlite3.connect(mig_db)
+        conn.execute(
+            """
+            CREATE TABLE forwardings (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                listing_id INTEGER,
+                published_chat_id TEXT NOT NULL,
+                published_message_id INTEGER NOT NULL,
+                destination_id INTEGER NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending',
+                error TEXT,
+                retry_count INTEGER NOT NULL DEFAULT 0,
+                retry_at TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                forwarded_at TEXT,
+                destination_message_id INTEGER,
+                UNIQUE(published_chat_id, published_message_id, destination_id)
+            )
+            """
+        )
+        conn.execute("PRAGMA user_version = 14")
+        conn.commit()
+        conn.close()
+
+        db.init_db(mig_db)
+        conn = sqlite3.connect(mig_db)
+        try:
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(forwardings)").fetchall()}
+            self.assertIn("forwarded_by", cols)
+            version = conn.execute("PRAGMA user_version").fetchone()[0]
+            self.assertGreaterEqual(version, 15)
+        finally:
+            conn.close()
+        for suffix in ("", "-wal", "-shm"):
+            if os.path.exists(mig_db + suffix):
+                os.remove(mig_db + suffix)
+
+    def test_mark_forwarded_records_forwarder_account(self):
+        """forwardings.forwarded_by stores which forwarder account sent the copy."""
+        sid = db.add_supplier("@fwdby_src", channel_id=-100912, db_path=self._test_db)
+        lid = db.insert_listing(
+            sid, 1002, "Game Account", None, "published",
+            "Game Account", "Game Account", published_message_id=501,
+            db_path=self._test_db,
+        )
+        db.add_destination("-10099902", "Dest Group 2", active=True, db_path=self._test_db)
+        db.queue_forwarding(lid, "@main_dest", 501, db_path=self._test_db)
+        fwd = db.get_forwardings_for_listing(lid, db_path=self._test_db)[0]
+        self.assertIsNone(fwd.get("forwarded_by"))
+
+        db.mark_forwarded(
+            fwd["id"], destination_message_id=778,
+            db_path=self._test_db, forwarded_by="forwarder_b",
+        )
+        fwd = db.get_forwardings_for_listing(lid, db_path=self._test_db)[0]
+        self.assertEqual(fwd["status"], "forwarded")
+        self.assertEqual(fwd["destination_message_id"], 778)
+        self.assertEqual(fwd["forwarded_by"], "forwarder_b")
+
+        # A later mark without the argument keeps the recorded account.
+        db.mark_forwarded(fwd["id"], db_path=self._test_db)
+        fwd = db.get_forwardings_for_listing(lid, db_path=self._test_db)[0]
+        self.assertEqual(fwd["forwarded_by"], "forwarder_b")
+
+    def test_sold_cleanup_deletes_with_the_account_that_sent(self):
+        """Each forwarded copy is deleted by the forwarder account that sent it."""
+        import admin_bot
+
+        sid = db.add_supplier("@sold_two_src", channel_id=-100913, db_path=self._test_db)
+        post_num = db.next_post_number(db_path=self._test_db)
+        lid = db.insert_listing(
+            sid, 1003, "Game Account", None, "published",
+            "Game Account", "Game Account", published_message_id=600,
+            db_path=self._test_db,
+        )
+        db.update_listing_status(
+            listing_id=lid, status="published",
+            published_message_id=600, post_number=post_num, db_path=self._test_db,
+        )
+        db.add_destination("-10099911", "Dest A", active=True, db_path=self._test_db)
+        db.add_destination("-10099912", "Dest B", active=True, db_path=self._test_db)
+        db.queue_forwarding(lid, "@main_dest", 600, db_path=self._test_db)
+        fwds = db.get_forwardings_for_listing(lid, db_path=self._test_db)
+        self.assertEqual(len(fwds), 2)
+        by_dest = {f["destination_chat_id"]: f for f in fwds}
+        db.mark_forwarded(
+            by_dest["-10099911"]["id"], destination_message_id=901,
+            db_path=self._test_db, forwarded_by="acct_a",
+        )
+        db.mark_forwarded(
+            by_dest["-10099912"]["id"], destination_message_id=902,
+            db_path=self._test_db, forwarded_by="acct_b",
+        )
+
+        class _Session:
+            def __init__(self, name):
+                self.filename = "/srv/%s.session" % name
+
+        class MockFwdSender:
+            def __init__(self, session_name):
+                self.session = _Session(session_name)
+                self.deleted = []
+            def is_connected(self):
+                return True
+            async def delete_messages(self, peer, ids):
+                self.deleted.append({"peer": peer, "ids": list(ids)})
+
+        class MockUserSender:
+            def __init__(self):
+                self.sent = []
+            def is_connected(self):
+                return True
+            async def send_message(self, peer, text, **kw):
+                self.sent.append({"peer": peer, "text": text, "kw": kw})
+
+        sender_a = MockFwdSender("acct_a")
+        sender_b = MockFwdSender("acct_b")
+        mock_user = MockUserSender()
+        admin_bot.set_user_client(mock_user)
+        admin_bot.set_forward_clients([sender_a, sender_b])
+        old_dest = admin_bot.DEST_CHANNEL
+        admin_bot.DEST_CHANNEL = "@main_dest"
+
+        class MockEvent:
+            def __init__(self):
+                self.sender_id = admin_bot.ADMIN_USER_ID
+                self.replies = []
+            async def answer(self, text=None, alert=False):
+                pass
+            async def reply(self, text, parse_mode=None):
+                self.replies.append(text)
+
+        ev = MockEvent()
+        try:
+            asyncio.run(admin_bot._execute_sold(ev, post_number=post_num))
+            self.assertEqual([d["ids"] for d in sender_a.deleted], [[901]])
+            self.assertEqual([d["ids"] for d in sender_b.deleted], [[902]])
+            self.assertTrue(any("Deleted from 2 destination chat(s)" in r for r in ev.replies))
+        finally:
+            admin_bot.DEST_CHANNEL = old_dest
+            admin_bot.set_user_client(None)
+            admin_bot.set_forward_clients([])
+
+    def test_forwarder_identity_reads_session_name(self):
+        """forwarder_identity uses the session file name, and tolerates mocks."""
+        import admin_bot
+
+        class _Session:
+            def __init__(self, name):
+                self.filename = "/srv/%s.session" % name
+
+        class _Client:
+            def __init__(self, name):
+                self.session = _Session(name)
+
+        class _Bare:
+            pass
+
+        self.assertEqual(admin_bot.forwarder_identity(_Client("fwd_pool_2")), "fwd_pool_2")
+        self.assertIsNone(admin_bot.forwarder_identity(_Bare()))
+        self.assertIsNone(admin_bot.forwarder_identity(None))
+
+    def test_spawn_background_tracks_and_cancels(self):
+        """TASK-1: tracked background tasks are cancelled on shutdown."""
+        import admin_bot
+
+        async def run():
+            started = asyncio.Event()
+
+            async def sleeper():
+                started.set()
+                await asyncio.sleep(3600)
+
+            task = admin_bot._spawn_background(sleeper())
+            await started.wait()
+            self.assertIn(task, admin_bot._background_tasks)
+            pending = admin_bot.cancel_tracked_background_tasks()
+            self.assertIn(task, pending)
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+            self.assertTrue(task.cancelled())
+
+        try:
+            asyncio.run(run())
+        finally:
+            admin_bot._background_tasks.clear()
+
+    def test_spawn_background_drops_finished_tasks(self):
+        """TASK-1: completed tasks are removed from the tracking set."""
+        import admin_bot
+
+        async def run():
+            async def quick():
+                return 1
+
+            task = admin_bot._spawn_background(quick())
+            await task
+            for _ in range(10):
+                await asyncio.sleep(0)
+            self.assertNotIn(task, admin_bot._background_tasks)
+            self.assertEqual(admin_bot.cancel_tracked_background_tasks(), [])
+
+        try:
+            asyncio.run(run())
+        finally:
+            admin_bot._background_tasks.clear()
+
+    def test_esc_md_escapes_markdown_metacharacters(self):
+        """MD-1: dynamic names are escaped before entering Markdown messages."""
+        import admin_bot
+
+        self.assertEqual(admin_bot._esc_md("a_b*c[d]`e\\f"), "a\\_b\\*c\\[d]\\`e\\\\f")
+        self.assertEqual(admin_bot._esc_md(None), "")
+        self.assertEqual(admin_bot._esc_md("@plain"), "@plain")
+
+    def test_skip_notification_escapes_supplier_name(self):
+        """MD-1: a display name with Markdown characters stays literal in the card."""
+        import admin_bot
+
+        text, buttons = admin_bot._skip_notification({
+            "skip_id": 1,
+            "reason": "no_content",
+            "listing_id": 5,
+            "channel_username": None,
+            "display_name": "Weird_Name [x]",
+            "message_id": 9,
+        })
+        self.assertIn("Weird\\_Name \\[x]", text)
+
+    def test_backfill_reingests_only_after_high_water_mark(self):
+        """BACKFILL-1: the sweep fetches min_id=<high-water mark>, oldest first."""
+        import main as main_mod
+        from unittest import mock
+
+        sid = db.add_supplier("@bf_src", channel_id=-100914, db_path=self._test_db)
+        db.insert_listing(
+            sid, 100, "Game", None, "published", "x", "x", db_path=self._test_db,
+        )
+
+        class FakeMsg:
+            def __init__(self, mid):
+                self.id = mid
+
+        class FakeClient:
+            def __init__(self):
+                self.calls = []
+            async def get_messages(self, ref, min_id=0, limit=None):
+                self.calls.append({"ref": ref, "min_id": min_id, "limit": limit})
+                return [FakeMsg(102), FakeMsg(101)]  # newest first, like Telethon
+
+        seen = []
+
+        async def fake_process(client, bot_client, supplier, msg):
+            seen.append(msg.id)
+
+        client = FakeClient()
+        with mock.patch.object(main_mod, "process_supplier_message", fake_process):
+            summary = asyncio.run(main_mod.run_backfill(client))
+        self.assertEqual(client.calls[0]["min_id"], 100)
+        self.assertEqual(seen, [101, 102])
+        self.assertEqual(summary["fetched"], 2)
+        self.assertEqual(summary["errors"], 0)
+
+    def test_purge_high_water_mark_survives_retention(self):
+        """BACKFILL-1: the purge-saved high-water mark is actually read back.
+
+        Regression: purge_expired_data wrote src_hwm:<id> while the reader
+        consulted hwm:<id>, so the mark was lost and a backfill after retention
+        would have re-ingested (and re-published) purged history.
+        """
+        sid = db.add_supplier("@hwm_src", channel_id=-100915, db_path=self._test_db)
+        db.insert_listing(
+            sid, 555, "Game", None, "published", "x", "x", db_path=self._test_db,
+        )
+        db.purge_expired_data(0, db_path=self._test_db)
+        self.assertIsNone(db.get_listing_by_source(sid, 555, db_path=self._test_db))
+        self.assertEqual(
+            db.get_last_source_message_id(sid, db_path=self._test_db), 555
+        )
+
+    def test_wizard_unresolved_confirm_accepts_typed_correction(self):
+        """WIZ-1: typing a corrected reference during 'Add anyway?' retries the flow."""
+        import admin_bot
+
+        admin_bot._wizard_state[admin_bot.ADMIN_USER_ID] = {
+            "step": "add_confirm_unresolved", "raw": "@bad_name",
+        }
+        calls = []
+
+        async def fake_flow(event, text, fwd=None):
+            calls.append(text)
+
+        class FakeEvent:
+            sender_id = admin_bot.ADMIN_USER_ID
+            text = "@corrected_name"
+            message = None
+            async def reply(self, *a, **kw):
+                pass
+            async def delete(self):
+                pass
+
+        orig = admin_bot._run_add_supplier_flow
+        admin_bot._run_add_supplier_flow = fake_flow
+        try:
+            # handle_wizard_input is nested inside setup_admin_handlers; exercise
+            # the dispatch through a captured handler.
+            captured = {}
+            class FakeBot:
+                def on(self, *a, **kw):
+                    def deco(fn):
+                        captured[fn.__name__] = fn
+                        return fn
+                    return deco
+                def add_event_handler(self, fn, *a, **kw):
+                    captured[fn.__name__] = fn
+            admin_bot.setup_admin_handlers(FakeBot())
+            asyncio.run(captured["handle_wizard_input"](FakeEvent()))
+            self.assertEqual(calls, ["@corrected_name"])
+            self.assertNotIn(admin_bot.ADMIN_USER_ID, admin_bot._wizard_state)
+        finally:
+            admin_bot._run_add_supplier_flow = orig
+            admin_bot._wizard_state.clear()
 
     def test_health_command(self):
         """/health reports system status, connected clients, and source counts."""
@@ -9527,6 +9866,160 @@ class TestJoinedDestinationGroupMultiAccount(unittest.TestCase):
                 admin_bot.set_forward_clients([])
 
         asyncio.run(_run_h2_and_h6())
+
+
+class TestLoginSecretRedaction(unittest.TestCase):
+    """The add-forwarder wizard deletes the admin's own message when it carries a
+    login code or a 2FA password, so the secret does not stay in the chat history."""
+
+    ADMIN = 777003
+
+    def setUp(self):
+        import admin_bot
+
+        self.admin_mod = admin_bot
+        self._old_admin = admin_bot.ADMIN_USER_ID
+        self._old_wizard = dict(admin_bot._wizard_state)
+        admin_bot.ADMIN_USER_ID = self.ADMIN
+        admin_bot._wizard_state.clear()
+
+    def tearDown(self):
+        import admin_bot
+
+        admin_bot.ADMIN_USER_ID = self._old_admin
+        admin_bot._wizard_state.clear()
+        admin_bot._wizard_state.update(self._old_wizard)
+
+    def _wizard_handler(self):
+        class FakeBot:
+            def __init__(self):
+                self.handlers = []
+
+            def on(self, filt):
+                def deco(fn):
+                    self.handlers.append((filt, fn))
+                    return fn
+
+                return deco
+
+            def add_event_handler(self, fn, event_type=None):
+                self.handlers.append((event_type, fn))
+
+            def is_connected(self):
+                return True
+
+        bot = FakeBot()
+        self.admin_mod.setup_admin_handlers(bot)
+        return next(fn for _, fn in bot.handlers
+                    if getattr(fn, "__name__", "") == "handle_wizard_input")
+
+    def _event(self, text, deleted):
+        admin_id = self.ADMIN
+
+        class _Msg:
+            async def edit(self, *a, **k):
+                return self
+
+            async def delete(self):
+                return None
+
+        class _Event:
+            def __init__(self):
+                self.text = text
+                self.raw_text = text
+                self.sender_id = admin_id
+                self.chat_id = admin_id
+                self.message = _types.SimpleNamespace(fwd_from=None)
+
+            async def delete(self):
+                deleted.append(text)
+
+            async def reply(self, *a, **k):
+                return _Msg()
+
+            async def respond(self, *a, **k):
+                return _Msg()
+
+            async def edit(self, *a, **k):
+                return _Msg()
+
+        return _Event()
+
+    def test_login_code_message_is_deleted(self):
+        import services.forwarders_manager as fwd_mgr
+
+        async def fake_code(admin_id, code):
+            return (False, "Invalid code", None)
+
+        old = fwd_mgr.submit_login_code
+        fwd_mgr.submit_login_code = fake_code
+        try:
+            deleted = []
+            self.admin_mod._wizard_state[self.ADMIN] = {"step": "add_fwd_code"}
+            handler = self._wizard_handler()
+            asyncio.run(handler(self._event("1 2 3 4 5", deleted)))
+            self.assertEqual(deleted, ["1 2 3 4 5"])
+        finally:
+            fwd_mgr.submit_login_code = old
+
+    def test_2fa_password_message_is_deleted(self):
+        import services.forwarders_manager as fwd_mgr
+
+        async def fake_2fa(admin_id, password):
+            return (False, "Invalid password", None)
+
+        old = fwd_mgr.submit_login_2fa
+        fwd_mgr.submit_login_2fa = fake_2fa
+        try:
+            deleted = []
+            self.admin_mod._wizard_state[self.ADMIN] = {"step": "add_fwd_password"}
+            handler = self._wizard_handler()
+            asyncio.run(handler(self._event("hunter2", deleted)))
+            self.assertEqual(deleted, ["hunter2"])
+        finally:
+            fwd_mgr.submit_login_2fa = old
+
+
+class TestSingleInstanceGuard(unittest.TestCase):
+    """On POSIX the guard must actually hold a lock, so a second instance exits."""
+
+    def setUp(self):
+        import main as main_mod
+
+        self.main_mod = main_mod
+        self._old_log = main_mod.LOG_FILE
+        self._old_handle = main_mod._instance_mutex_handle
+        self._dir = tempfile.mkdtemp(prefix="guard_")
+        main_mod.LOG_FILE = os.path.join(self._dir, "monitor.log")
+        main_mod._instance_mutex_handle = None
+
+    def tearDown(self):
+        import main as main_mod
+
+        handle = main_mod._instance_mutex_handle
+        if handle is not None and hasattr(handle, "close"):
+            try:
+                handle.close()
+            except Exception:
+                pass
+        main_mod._instance_mutex_handle = self._old_handle
+        main_mod.LOG_FILE = self._old_log
+        shutil.rmtree(self._dir, ignore_errors=True)
+
+    @unittest.skipIf(os.name == "nt", "POSIX flock guard")
+    def test_second_instance_exits(self):
+        self.main_mod.arm_single_instance_guard()
+        lock_path = os.path.join(self._dir, self.main_mod._INSTANCE_LOCK_FILE)
+        self.assertTrue(os.path.exists(lock_path))
+        with self.assertRaises(SystemExit):
+            self.main_mod.arm_single_instance_guard()
+
+    @unittest.skipIf(os.name == "nt", "POSIX flock guard")
+    def test_lock_file_records_the_pid(self):
+        self.main_mod.arm_single_instance_guard()
+        lock_path = os.path.join(self._dir, self.main_mod._INSTANCE_LOCK_FILE)
+        with open(lock_path) as fh:
+            self.assertEqual(fh.read().strip(), str(os.getpid()))
 
 
 if __name__ == "__main__":

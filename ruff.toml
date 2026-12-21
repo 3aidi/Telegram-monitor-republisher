@@ -4,3 +4,10 @@
 [lint]
 select = ["F", "E9"]
 exclude = ["venv", "venv_check_ruff", ".opencode", ".git", "__pycache__"]
+
+[lint.per-file-ignores]
+# storage/db.py is a re-export shim: it deliberately re-exports private helpers
+# and star-imports the repository modules so older `from db import X` keeps working.
+"storage/db.py" = ["F401", "F403"]
+# Tests assign listing/destination ids they do not always assert on.
+"test_system.py" = ["F841"]

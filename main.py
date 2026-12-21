@@ -485,6 +485,15 @@ def _runtime_health_suffix() -> str:
 # the admin reviews and publishes everything. Approvals drain the queue worker.
 MANUAL_MODE = "--manual" in sys.argv
 
+# BACKFILL-1: optional startup sweep re-ingesting supplier messages that
+# arrived after each supplier's high-water mark (downtime / dropped-handler
+# recovery, per docs/ONBOARDING.md). Off unless BACKFILL_ON_START=1.
+BACKFILL_ON_START = os.environ.get("BACKFILL_ON_START", "") == "1"
+try:
+    BACKFILL_MAX_PER_SUPPLIER = int(os.environ.get("BACKFILL_MAX_PER_SUPPLIER", "200") or 200)
+except (TypeError, ValueError):
+    BACKFILL_MAX_PER_SUPPLIER = 200
+
 # Parse source channels list from comma-separated string
 SOURCE_CHANNELS_RAW = os.environ.get("SOURCE_CHANNELS", "")
 SOURCE_CHANNELS = [
@@ -539,11 +548,47 @@ ai_logger.addHandler(file_handler)
 # shim -> interpreter pair as a duplicate.
 _INSTANCE_MUTEX_NAME = "AidikycTeleMonitorRepublisher_1"
 _instance_mutex_handle = None
+_INSTANCE_LOCK_FILE = ".monitor.lock"
+
+
+def _arm_posix_instance_guard() -> None:
+    """Take an exclusive flock on a lock file (the production Linux host)."""
+    global _instance_mutex_handle
+    import fcntl
+
+    lock_path = os.path.join(os.path.dirname(os.path.abspath(LOG_FILE)), _INSTANCE_LOCK_FILE)
+    handle = open(lock_path, "a+")
+    try:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        logger.error(
+            "Another monitor instance already holds %s. "
+            "This duplicate launch will exit to avoid double-processing.",
+            lock_path,
+        )
+        raise SystemExit(1)
+    handle.seek(0)
+    handle.truncate()
+    handle.write(str(os.getpid()))
+    handle.flush()
+    # The fd must stay open for the life of the process: closing it drops the
+    # lock, so it is intentionally never closed and lives on the module.
+    _instance_mutex_handle = handle
+    logger.info("Single-instance guard armed (%s).", lock_path)
 
 
 def arm_single_instance_guard() -> None:
     """Exit immediately if another real bot instance is already running."""
     global _instance_mutex_handle
+    if os.name != "nt":
+        try:
+            _arm_posix_instance_guard()
+        except SystemExit:
+            raise
+        except (ImportError, AttributeError, OSError):
+            logger.warning("Single-instance guard unavailable; continuing without it.")
+        return
     try:
         import ctypes
 
@@ -1276,7 +1321,12 @@ async def _drain_forward_queue(
                 candidate_senders[0], to_peer, expected_post_id
             )
             if already_there is not None:
-                await db.run_async(db.mark_forwarded, fwd_id, already_there)
+                await db.run_async(
+                    db.mark_forwarded,
+                    fwd_id,
+                    already_there,
+                    forwarded_by=admin_bot.forwarder_identity(candidate_senders[0]),
+                )
                 logger.warning(
                     "Forward row #%s (msg %s) was already forwarded before restart "
                     "(msg id %s) — recorded, not re-sent.",
@@ -1330,7 +1380,12 @@ async def _drain_forward_queue(
                     dest_msg_id = getattr(sent_forward[0], "id", None)
                 elif sent_forward is not None:
                     dest_msg_id = getattr(sent_forward, "id", None)
-                await db.run_async(db.mark_forwarded, fwd_id, dest_msg_id)
+                await db.run_async(
+                    db.mark_forwarded,
+                    fwd_id,
+                    dest_msg_id,
+                    forwarded_by=admin_bot.forwarder_identity(sender),
+                )
                 logger.info(
                     "Forwarded bot post #%s (msg %s) to destination %s [%s]",
                     row["listing_id"],
@@ -1358,7 +1413,12 @@ async def _drain_forward_queue(
                     sender, to_peer, expected_post_id
                 )
                 if already_there is not None:
-                    await db.run_async(db.mark_forwarded, fwd_id, already_there)
+                    await db.run_async(
+                        db.mark_forwarded,
+                        fwd_id,
+                        already_there,
+                        forwarded_by=admin_bot.forwarder_identity(sender),
+                    )
                     logger.warning(
                         "Forward to %s reported %r but the message is already there "
                         "(msg id %s) — recorded, not re-sent.",
@@ -1726,6 +1786,57 @@ async def process_supplier_message(
     finally:
         _mark_activity()
         _release_processing_lock(supplier["id"], source_msg_id, entry)
+
+
+async def run_backfill(
+    client: TelegramClient,
+    bot_client: Optional[TelegramClient] = None,
+    limit_per_supplier: int = BACKFILL_MAX_PER_SUPPLIER,
+) -> Dict[str, int]:
+    """Re-ingest supplier messages newer than each supplier's high-water mark.
+
+    Recovery for the INGEST-1 gap (downtime, a dropped handler, a crashed
+    worker): missed messages are fetched with ``min_id=<high-water mark>`` and
+    run through the exact same entry point as live events. Re-ingestion is
+    safe: listings are UNIQUE on (supplier_id, source_message_id), so anything
+    already recorded is skipped by the existing dedup, and only messages NEWER
+    than the mark are touched, so retention-purged history is never
+    re-published (BACKFILL-1).
+    """
+    summary = {"suppliers": 0, "fetched": 0, "errors": 0}
+    suppliers = await db.run_async(db.list_suppliers, True)
+    for supplier in suppliers:
+        source_ref = supplier.get("channel_id") or supplier.get("channel_username")
+        if not source_ref:
+            continue
+        summary["suppliers"] += 1
+        hwm = await db.run_async(db.get_last_source_message_id, supplier["id"])
+        try:
+            missed = await client.get_messages(
+                source_ref, min_id=hwm, limit=limit_per_supplier
+            )
+        except Exception as exc:
+            summary["errors"] += 1
+            logger.warning(
+                "Backfill: could not fetch history for %s: %s",
+                _supplier_label(supplier),
+                exc,
+            )
+            continue
+        if not missed:
+            continue
+        if not isinstance(missed, list):
+            missed = [missed]
+        for msg in reversed(missed):  # oldest first, matching live arrival order
+            await process_supplier_message(client, bot_client, supplier, msg)
+            summary["fetched"] += 1
+        logger.info(
+            "Backfill: %s -> %s message(s) newer than #%s re-ingested",
+            _supplier_label(supplier),
+            len(missed),
+            hwm,
+        )
+    return summary
 
 
 async def _process_supplier_message(
@@ -3417,6 +3528,15 @@ async def main() -> None:
     except Exception as exc:
         logger.warning("Startup crash recovery sweep failed: %s", exc)
 
+    # BACKFILL-1: optional startup recovery sweep for supplier messages missed
+    # while the monitor was down (docs/ONBOARDING.md documents BACKFILL_ON_START).
+    if BACKFILL_ON_START and not MANUAL_MODE:
+        try:
+            backfill_summary = await run_backfill(user_client, bot_client)
+            logger.info("Startup backfill finished: %s", backfill_summary)
+        except Exception:
+            logger.exception("Startup backfill sweep failed")
+
     # Cascading Forwarder Accounts Pool (DEST-ROUTE): Telethon sessions
     # whose job is forwarding posts to destination groups.
     global forward_clients_pool
@@ -3635,6 +3755,15 @@ async def main() -> None:
         for task in (health_task, resolve_task, rephrase_task):
             if task is not None:
                 pending_tasks.append(task)
+        # SHUT-2 / TASK-1: the skip-digest worker and the admin bot's tracked
+        # fire-and-forget jobs (QR-login watchers, destination auto-join runs)
+        # are cancelled here too; without this they outlived the monitor and
+        # kept the disconnected bot client busy as orphan tasks.
+        digest_task = getattr(admin_bot, "_skip_digest_task", None)
+        if digest_task is not None:
+            digest_task.cancel()
+            pending_tasks.append(digest_task)
+        pending_tasks.extend(admin_bot.cancel_tracked_background_tasks())
         try:
             await asyncio.gather(*pending_tasks, return_exceptions=True)
         except Exception:
