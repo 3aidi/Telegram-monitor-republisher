@@ -4618,6 +4618,7 @@ class TestPhase5Handlers(unittest.TestCase):
         self._old_main_dest = main.DEST_CHANNEL
         self._old_admin_dest = admin_bot.DEST_CHANNEL
         self._old_main_grace = main.PUBLISH_CLAIM_GRACE_SECONDS
+        self._old_contact = main.CONTACT_USERNAME
         self._old_db_default = db.DEFAULT_DB_PATH
         self._old_interval = publish_guard.PUBLISH_INTERVAL
         self._old_lock = publish_guard._publish_lock
@@ -4632,6 +4633,10 @@ class TestPhase5Handlers(unittest.TestCase):
         main.DEST_CHANNEL = "-1007770001"
         admin_bot.DEST_CHANNEL = "-1007770001"
         main.PUBLISH_CLAIM_GRACE_SECONDS = 300
+        # Pin the contact line: published posts only carry it when
+        # CONTACT_USERNAME is set, and the suite must not depend on the
+        # ambient .env of whoever runs it (CI has none).
+        main.CONTACT_USERNAME = "testcontact"
         admin_bot._wizard_state.clear()
         admin_bot._drafts.clear()
 
@@ -4655,6 +4660,7 @@ class TestPhase5Handlers(unittest.TestCase):
         main.DEST_CHANNEL = self._old_main_dest
         admin_bot.DEST_CHANNEL = self._old_admin_dest
         main.PUBLISH_CLAIM_GRACE_SECONDS = self._old_main_grace
+        main.CONTACT_USERNAME = self._old_contact
         db.DEFAULT_DB_PATH = self._old_db_default
         publish_guard.set_publish_interval(self._old_interval)
         publish_guard._publish_lock = self._old_lock
