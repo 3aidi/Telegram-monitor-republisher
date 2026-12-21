@@ -18,6 +18,32 @@ import parser
 import publish_guard
 from telethon.errors import ChatWriteForbiddenError, FloodWaitError
 
+
+def _install_inline_button_compat() -> None:
+    """Telethon 1.45+ returns KeyboardInlineButton wrappers whose payload lives in
+    ``.type`` (``.type.data`` / ``.type.url``). Expose ``.data`` / ``.url`` on the
+    wrapper for test inspection only, raising AttributeError when absent so
+    ``getattr(b, "data", default)`` behaves exactly as with the old TL types."""
+    try:
+        from telethon.tl.types import KeyboardInlineButton
+    except ImportError:
+        return
+
+    def _proxy(name):
+        def _get(self):
+            inner = getattr(self, "type", None)
+            if inner is None or not hasattr(inner, name):
+                raise AttributeError(name)
+            return getattr(inner, name)
+        return property(_get)
+
+    for _attr in ("data", "url"):
+        if not hasattr(KeyboardInlineButton, _attr):
+            setattr(KeyboardInlineButton, _attr, _proxy(_attr))
+
+
+_install_inline_button_compat()
+
 TEST_DB = "test_monitor.db"
 
 
