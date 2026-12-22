@@ -1,7 +1,6 @@
 """Tests: TestHardenTasks (split from test_system.py, asserts unchanged)."""
 
 from tests._common import *  # noqa: F401,F403
-from tests._common import _P5FakeBot, _P5FakeEvent, _P5FakeFwdFrom, _P5FakeMsg, _P5FakeUserClient, _utf16_to_char  # noqa: F401
 
 
 class TestHardenTasks(unittest.TestCase):
@@ -14,9 +13,10 @@ class TestHardenTasks(unittest.TestCase):
         db.DEFAULT_DB_PATH = self._test_db
         import admin_bot
         import main as main_mod
-        from pipeline import rules
+        from pipeline import evaluate, rules
         self.admin_bot = admin_bot
         self.main_mod = main_mod
+        self.evaluate = evaluate
         self.rules = rules
         self._orig_admin_id = admin_bot.ADMIN_USER_ID
         self._orig_main_admin = main_mod.ADMIN_USER_ID
@@ -32,7 +32,7 @@ class TestHardenTasks(unittest.TestCase):
         self.main_mod.BLOCKED_PLATFORM_CATEGORIES = self._orig_blocked_cats
         self.main_mod.FALLBACK_AUTOPUBLISH = self._orig_fallback_auto
         self.admin_bot.set_user_client(None)
-        self.admin_bot.set_forward_client(None)
+        self.admin_bot.set_forward_clients([])
         import gc
         gc.collect()
         for suffix in ("", "-wal", "-shm"):
@@ -426,7 +426,7 @@ class TestHardenTasks(unittest.TestCase):
     def test_task3_fallback_never_autopublishes_by_default(self):
         """Deterministic fallback NEVER auto-publishes by default (FALLBACK_AUTOPUBLISH=0)."""
         self.main_mod.FALLBACK_AUTOPUBLISH = False
-        ok = self.main_mod.deterministic_fallback_publish_ok(
+        ok = self.evaluate.deterministic_fallback_publish_ok(
             paused=False,
             risky_keyword=None,
             has_payment_proof=None,
@@ -441,7 +441,7 @@ class TestHardenTasks(unittest.TestCase):
     def test_task3_fallback_autopublishes_when_enabled_and_all_criteria_met(self):
         """When FALLBACK_AUTOPUBLISH=1 and all gates pass, fallback auto-publish is allowed."""
         self.main_mod.FALLBACK_AUTOPUBLISH = True
-        ok = self.main_mod.deterministic_fallback_publish_ok(
+        ok = self.evaluate.deterministic_fallback_publish_ok(
             paused=False,
             risky_keyword=None,
             has_payment_proof=None,
@@ -457,22 +457,22 @@ class TestHardenTasks(unittest.TestCase):
         """Deterministic fallback rejects sell phrases, unknown platforms, payment proofs, and keywords."""
         self.main_mod.FALLBACK_AUTOPUBLISH = True
         # Sell phrase
-        self.assertFalse(self.main_mod.deterministic_fallback_publish_ok(
+        self.assertFalse(self.evaluate.deterministic_fallback_publish_ok(
             paused=False, risky_keyword=None, has_payment_proof=None, has_clear_signal=True, body_ok=True,
             raw_text="WTS Netflix 1 Month", rendered_body="Netflix 1 Month", platform="netflix",
         ))
         # Unknown platform
-        self.assertFalse(self.main_mod.deterministic_fallback_publish_ok(
+        self.assertFalse(self.evaluate.deterministic_fallback_publish_ok(
             paused=False, risky_keyword=None, has_payment_proof=None, has_clear_signal=True, body_ok=True,
             raw_text="WTB UnknownThing 1 Month", rendered_body="UnknownThing 1 Month", platform=None,
         ))
         # Payment proof
-        self.assertFalse(self.main_mod.deterministic_fallback_publish_ok(
+        self.assertFalse(self.evaluate.deterministic_fallback_publish_ok(
             paused=False, risky_keyword=None, has_payment_proof="proof", has_clear_signal=True, body_ok=True,
             raw_text="WTB Netflix 1 Month", rendered_body="Netflix 1 Month", platform="netflix",
         ))
         # Risky keyword
-        self.assertFalse(self.main_mod.deterministic_fallback_publish_ok(
+        self.assertFalse(self.evaluate.deterministic_fallback_publish_ok(
             paused=False, risky_keyword="hacked", has_payment_proof=None, has_clear_signal=True, body_ok=True,
             raw_text="WTB Netflix 1 Month", rendered_body="Netflix 1 Month", platform="netflix",
         ))
@@ -492,7 +492,7 @@ class TestHardenTasks(unittest.TestCase):
 
         # Clean buy message: deterministic fallback should be OK
         self.main_mod.FALLBACK_AUTOPUBLISH = True
-        ok = self.main_mod.deterministic_fallback_publish_ok(
+        ok = self.evaluate.deterministic_fallback_publish_ok(
             paused=False,
             risky_keyword=None,
             has_payment_proof=None,

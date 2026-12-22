@@ -123,9 +123,12 @@ async def handle(bot, event, data_str):
             await event.answer(ab.texts.DEST_NOT_FOUND, alert=True)
             return True
         chat_ref = d.get("chat_id")
-        for cl in [ab.forward_client_ref, ab.user_client_ref]:
-            if cl and hasattr(cl, "is_connected") and cl.is_connected():
-                await ab.leave_destination_chat(cl, chat_ref)
+        seen_clients = set()
+        for cl in [*list(ab.forward_clients_ref or []), ab.forward_client_ref, ab.user_client_ref]:
+            if cl is not None and id(cl) not in seen_clients:
+                seen_clients.add(id(cl))
+                if hasattr(cl, "is_connected") and cl.is_connected():
+                    await ab.leave_destination_chat(cl, chat_ref)
         await ab.db.run_async(ab.db.delete_destination, did)
         await ab.db.run_async(
             ab.db.record_audit,
@@ -182,10 +185,13 @@ async def handle(bot, event, data_str):
         for d in dead:
             chat_ref = d.get("chat_id")
             left = False
-            for cl in [ab.forward_client_ref, ab.user_client_ref]:
-                if cl and hasattr(cl, "is_connected") and cl.is_connected():
-                    if await ab.leave_destination_chat(cl, chat_ref):
-                        left = True
+            seen_clients = set()
+            for cl in [*list(ab.forward_clients_ref or []), ab.forward_client_ref, ab.user_client_ref]:
+                if cl is not None and id(cl) not in seen_clients:
+                    seen_clients.add(id(cl))
+                    if hasattr(cl, "is_connected") and cl.is_connected():
+                        if await ab.leave_destination_chat(cl, chat_ref):
+                            left = True
             if left:
                 left_count += 1
             await ab.db.run_async(ab.db.delete_destination, d["id"])

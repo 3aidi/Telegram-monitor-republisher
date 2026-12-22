@@ -155,7 +155,6 @@ def extract_price(text: str) -> Tuple[Optional[float], Optional[str]]:
 # body is a leak of the source's economics/handles (LEAK-1). This runs on the
 # AI output as a hard backstop on top of the prompt hardening in ai_rephraser.
 # ---------------------------------------------------------------------------
-_EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+")
 _HANDLE_RE = re.compile(
     r"(?:^|[^A-Za-z0-9_])(@[A-Za-z0-9_]{3,})|t\.me/[A-Za-z0-9_]{3,}|https?://t\.me/",
     re.IGNORECASE,

@@ -14,17 +14,12 @@ from core.config import get_float_env, get_int_env
 # ---------------------------------------------------------------------------
 # Fingerprinting (canonical, shared between store + dedup lookup)
 # ---------------------------------------------------------------------------
-# In-flight 'received' rows only match each other within this short window, so
-# a row stranded in 'received' (e.g. after a hard kill) cannot blind duplicate
-# detection for the full dedup window (CONC-2).
-_RECEIVED_DEDUP_MINUTES = 30
-
-# REJECT-MEM: how long an admin rejection keeps blocking the same fingerprint.
+# REJECT-MEM: how long an admin rejection/skip keeps blocking the same fingerprint.
 # Separate from (and much shorter than) the publish dedup window, because a
 # rejection is a judgement call about ONE post, not a standing statement that
-# the content is worthless for a whole day. Overridable via the environment so
-# it can be tuned without a code change; main.py owns the live value.
+# the content is worthless for a whole day. Overridable via REJECT_MEMORY_MINUTES.
 _REJECT_MEMORY_MINUTES = get_int_env("REJECT_MEMORY_MINUTES", 180)
+_REJECT_DEDUP_STATUSES = ("rejected", "skipped_admin")
 
 # PENDING-MAX-AGE: Maximum lifetime for pending approval / review listings (in hours).
 # Listings older than this threshold are auto-expired to 'skipped_expired' so they
@@ -348,66 +343,6 @@ def get_last_source_message_id(
                 pass
         return max(int(row[0]), hwm)
 
-def find_recent_similar_listing(
-    clean_text: str,
-    hours: int = 8,
-    price: Optional[float] = None,
-    exclude_listing_id: Optional[int] = None,
-    reject_memory_minutes: Optional[int] = None,
-    db_path: Optional[str] = None,
-) -> Optional[Dict[str, Any]]:
-    """
-    Search for a similar fingerprint (normalized text + price) in the last N
-    hours. Content-based: a re-post with a fresh Telegram message id is still
-    caught, while the same text at a different price is not (deduplication).
-
-    In-flight ``received`` rows are also matched so a concurrent identical twin
-    (different message id, same content) is caught while the first message is
-    still being processed. Only *recent* received rows count, so a row stranded
-    in ``received`` (e.g. after a hard kill) stops blinding duplicates for a
-    few minutes instead of the whole window. The caller's own row is excluded
-    (``exclude_listing_id``) because it always carries the same fingerprint.
-
-    REJECT-MEM: rows the admin REJECTED (or skipped via the admin's skip button)
-    are ALSO matched, for their own shorter ``reject_memory_minutes`` window.
-    Previously they were invisible to dedup, which meant rejecting a post erased
-    it from memory entirely and the very next identical copy published instead of
-    being caught — the "two buyers post the same thing a minute apart and both go
-    out" failure. A rejection is a deliberate decision and must block like a
-    publish does, so it uses a separate short window rather than the full
-    ``hours`` (a mistaken rejection should not silence a listing all day).
-    """
-    if not (clean_text or "").strip():
-        return None
-
-    fingerprint = make_listing_fingerprint(clean_text, price=price)
-    now = datetime.now(timezone.utc)
-    cutoff = (now - timedelta(hours=hours)).isoformat()
-    received_cutoff = (now - timedelta(minutes=_RECEIVED_DEDUP_MINUTES)).isoformat()
-    if reject_memory_minutes is None:
-        reject_memory_minutes = _REJECT_MEMORY_MINUTES
-    reject_cutoff = (now - timedelta(minutes=reject_memory_minutes)).isoformat()
-
-    query = """
-        SELECT * FROM listings
-        WHERE created_at >= ?
-          AND fingerprint = ?
-          AND (
-                status IN ('published', 'pending_approval', 'pending_review', 'approved')
-                OR (status = 'received' AND created_at >= ?)
-                OR (status IN ('rejected', 'skipped_admin') AND created_at >= ?)
-              )
-    """
-    params: List[Any] = [cutoff, fingerprint, received_cutoff, reject_cutoff]
-    if exclude_listing_id is not None:
-        query += " AND id != ?"
-        params.append(exclude_listing_id)
-    query += " ORDER BY id DESC LIMIT 1"
-
-    with db_session(db_path) as conn:
-        row = conn.execute(query, params).fetchone()
-        return dict(row) if row else None
-
 
 def check_fuzzy_similarity_warning(
     clean_text: str,
@@ -491,7 +426,10 @@ def get_held_listings_due(
         return [dict(r) for r in rows]
 
 def claim_held_listing(
-    listing_id: int, hours: int = 8, db_path: Optional[str] = None
+    listing_id: int,
+    hours: int = 8,
+    db_path: Optional[str] = None,
+    reject_memory_minutes: Optional[int] = None,
 ) -> Optional[int]:
     """Atomically claim a held listing for evaluation, or report the winner.
 
@@ -509,10 +447,37 @@ def claim_held_listing(
     Only strictly OLDER rows (``x.id < listings.id``) can beat a listing, so the
     earliest arrival in any burst always wins and the outcome does not depend on
     drain order or timing.
+
+    REJECT-MEM: older rows with status ``rejected`` or ``skipped_admin`` also
+    block identical held re-posts for ``reject_memory_minutes`` (default
+    ``REJECT_MEMORY_MINUTES``, 180 min).
     """
-    now_iso = datetime.now(timezone.utc).isoformat()
-    cutoff = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
-    placeholders = ",".join("?" for _ in _ACTIVE_DEDUP_STATUSES)
+    now = datetime.now(timezone.utc)
+    now_iso = now.isoformat()
+    cutoff = (now - timedelta(hours=hours)).isoformat()
+    reject_mins = (
+        _REJECT_MEMORY_MINUTES
+        if reject_memory_minutes is None
+        else int(reject_memory_minutes)
+    )
+    active_placeholders = ",".join("?" for _ in _ACTIVE_DEDUP_STATUSES)
+    if reject_mins > 0:
+        reject_cutoff = (now - timedelta(minutes=reject_mins)).isoformat()
+        reject_placeholders = ",".join("?" for _ in _REJECT_DEDUP_STATUSES)
+        match_clause = (
+            f"((x.created_at >= ? AND x.status IN ({active_placeholders})) "
+            f"OR (x.created_at >= ? AND x.status IN ({reject_placeholders})))"
+        )
+        match_params: Tuple[Any, ...] = (
+            cutoff,
+            *_ACTIVE_DEDUP_STATUSES,
+            reject_cutoff,
+            *_REJECT_DEDUP_STATUSES,
+        )
+    else:
+        match_clause = f"(x.created_at >= ? AND x.status IN ({active_placeholders}))"
+        match_params = (cutoff, *_ACTIVE_DEDUP_STATUSES)
+
     with db_session(db_path) as conn:
         cursor = conn.execute(
             f"""
@@ -526,12 +491,11 @@ def claim_held_listing(
                         SELECT 1 FROM listings x
                         WHERE x.fingerprint = listings.fingerprint
                           AND x.id < listings.id
-                          AND x.created_at >= ?
-                          AND x.status IN ({placeholders})
+                          AND {match_clause}
                       )
                   )
             """,
-            (now_iso, now_iso, listing_id, cutoff, *_ACTIVE_DEDUP_STATUSES),
+            (now_iso, now_iso, listing_id, *match_params),
         )
         if cursor.rowcount > 0:
             # Quarantine guarantee: immediately mark any other concurrent 'held'
@@ -556,19 +520,17 @@ def claim_held_listing(
             return listing_id
 
         row = conn.execute(
-            """
-            SELECT id FROM listings
-            WHERE fingerprint = (
+            f"""
+            SELECT x.id FROM listings x
+            WHERE x.fingerprint = (
                     SELECT fingerprint FROM listings WHERE id = ?
                  )
-              AND id < ?
-              AND created_at >= ?
-              AND status IN (%s)
-            ORDER BY id ASC
+              AND x.id < ?
+              AND {match_clause}
+            ORDER BY x.id ASC
             LIMIT 1
-            """
-            % placeholders,
-            (listing_id, listing_id, cutoff, *_ACTIVE_DEDUP_STATUSES),
+            """,
+            (listing_id, listing_id, *match_params),
         ).fetchone()
         return row["id"] if row else None
 

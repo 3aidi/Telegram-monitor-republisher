@@ -156,57 +156,64 @@ flowchart TD
 
 ## 4. Codebase Organization & Directory Structure
 
-The codebase uses a modular architecture with clean separation of concerns, while retaining backward-compatibility facades at the repository root.
+The codebase uses a layered package architecture with clear separation of concerns across `core/`, `domain/`, `pipeline/`, `services/`, `storage/`, `admin/`, and `tests/`.
 
 ```text
 api tele/
-├── core/                         # Core infrastructure & configuration
-│   ├── config.py                 # Environment parsing helpers (get_required_env, get_int_env, get_bool_env)
-│   ├── runtime.py                # Process health, heartbeats, stuck worker alarms, metrics
-│   └── texts.py                  # UI texts, notification templates, command help strings
+├── admin/                        # Admin bot handlers, UI builders, and interactive callbacks
+│   ├── callbacks/                # Inline callback routers (settings, suppliers, destinations, forwarders, listings)
+│   ├── commands.py               # Slash command and reply-keyboard routers
+│   ├── destinations_ui.py        # Destinations, forwarders, and home/status screen formatters
+│   ├── notifications.py          # Approval cards, skip digest worker, published/review alerts
+│   ├── review.py                 # Inbox pagination, post lookup, SOLD workflow, forwarder activation
+│   ├── suppliers_ui.py           # Supplier management menus and add-source flow
+│   ├── ui.py                     # Custom-emoji header extraction, links, and shared buttons
+│   └── wizard.py                 # Interactive multi-step capture handlers (headers, edits, logins)
 │
-├── domain/                       # Domain data structures & business models
-│   ├── models.py                 # Strongly-typed dataclasses (ListingItem, SupplierItem, DestinationItem, HeaderItem, ForwardItem, SkipItem)
+├── core/                         # Core infrastructure & configuration
+│   ├── config.py                 # Environment parsing (get_int_env, get_float_env), permissions, startup validation
+│   ├── runtime.py                # Destination URL/write helpers, health report formatter, log redaction
+│   └── texts.py                  # UI texts, notification templates, command menu definitions
+│
+├── domain/                       # Domain data & country catalog
 │   └── countries.py              # Canonical country catalog, custom emoji document IDs, alt glyphs, flag injection
 │
-├── pipeline/                     # Processing pipeline, sanitization & formatting
-│   ├── filters.py                # Pre-AI filters, chatter detection, payment proof screens, blocked keywords, deduplication
-│   ├── parser.py                 # Telegram post shell construction, UTF-16 entity calculations, emoji stripping, price regex
-│   └── rules.py                  # ListingPipeline decision gates (can_auto_publish, can_fallback_publish)
+├── pipeline/                     # Ingestion, evaluation, publishing, formatting & background workers
+│   ├── evaluate.py               # Listing evaluation, AI/fallback gates, source edit/delete handlers
+│   ├── filters.py                # Chatter pre-filter, payment proof screens, blocked keywords, category checks
+│   ├── health.py                 # Worker wake events, heartbeats, stuck-worker alerts, health reports
+│   ├── ingest.py                 # Supplier resolution/cache, per-message locks, quarantine ingest, backfill
+│   ├── parser.py                 # Telegram post shell construction, UTF-16 entity calculations, body sanitizer
+│   ├── publish.py                # Destination publishing, admin alerts, cascading forwarding queue drain
+│   ├── rules.py                  # Buyer-framing validation and intent regexes
+│   └── workers.py                # Background loops (held, approved, resolution, health, retention, backup, rephrase)
 │
-├── services/                     # External services & business logic
+├── services/                     # External services & stateful managers
 │   ├── ai_rephraser.py           # Groq API client, OpenRouter fallback, prompt definitions, JSON repair, cache layer
+│   ├── forwarders_manager.py     # Multi-account forwarder login flows (QR & phone/2FA) and auto-join
 │   ├── fsm.py                    # PersistentDict (SQLite-backed session state for admin wizards)
 │   └── publish_guard.py          # Destination rate limiter, single lock, FloodWait retry wrapper, destination verification
 │
 ├── storage/                      # SQLite persistence & data access layer
 │   ├── db.py                     # Primary storage facade re-exporting all repositories
 │   └── repositories/
-│       ├── base.py               # db_session, connection lifecycle, WAL pragma, schema versioning & migrations
-│       ├── listings.py           # Listings CRUD, quarantine claims, duplicate detection, publish claims
-│       ├── suppliers.py          # Supplier channel CRUD, deduplication, resolution, membership tracking
-│       ├── destinations.py       # Destination targets CRUD, health checking, forwarding queue
+│       ├── base.py               # db_session, connection lifecycle, WAL pragma, schema versioning & online backups
+│       ├── listings.py           # Listings CRUD, quarantine claims (with reject memory), publish claims
+│       ├── suppliers.py          # Supplier channel CRUD, deduplication, normalization, env-seed tracking
+│       ├── destinations.py       # Destination targets CRUD, health metrics, forwarding queue
+│       ├── forward_accounts.py   # Cascading forwarder accounts pool CRUD
 │       ├── headers.py            # Custom emoji header pool CRUD, sticky random header resolution
 │       └── audit.py              # Audit logs, skips tracking, app_settings key-value store, AI cache, retention purge
 │
-├── admin_bot.py                  # Personal Admin Control Center bot (Telethon client, commands, inline callbacks, wizards)
-├── main.py                       # Main orchestrator (user client, event listeners, background workers, lifecycle)
-├── test_system.py                # Comprehensive test suite (~230+ unit tests covering all components)
-│
-├── [Backward-Compatibility Root Facades]
-│   ├── ai_rephraser.py -> services.ai_rephraser
-│   ├── countries.py    -> domain.countries
-│   ├── db.py           -> storage.db
-│   ├── filters.py      -> pipeline.filters
-│   ├── models.py       -> domain.models
-│   ├── parser.py       -> pipeline.parser
-│   ├── publish_guard.py-> services.publish_guard
-│   └── texts.py        -> core.texts
-│
+├── tests/                        # Split test suite (13 modules + shared fixtures in _common.py)
+├── scripts/                      # Operational scripts (add_forwarder.py, run.ps1, start_aws.ps1, stop_aws.ps1)
+├── admin_bot.py                  # Admin bot hub (client lifecycle, runtime refs, top-level callback dispatch)
+├── main.py                       # Main orchestrator (user client, event listeners, worker lifecycle, shutdown)
+├── add_forwarder.py              # Root convenience wrapper for scripts/add_forwarder.py
+├── test_system.py                # Unittest aggregator discovering all 348+ tests in tests/
 ├── .env.example                  # Environment configuration template
 ├── requirements.txt              # Project Python dependencies
-├── run.ps1                       # Windows local start script
-└── .github/workflows/deploy.yml  # Automated deployment workflow to AWS EC2
+└── .github/workflows/deploy.yml  # Automated CI lint/test and deployment workflow to AWS EC2
 ```
 
 ---
@@ -216,7 +223,7 @@ api tele/
 ### 5.1 Orchestration Layer (`main.py`)
 - **Lifecycle & Setup (`main()`):**
   1. Validates configuration variables (`API_ID`, `API_HASH`, `DEST_CHANNEL`, `BOT_TOKEN`, `ADMIN_USER_ID`).
-  2. Runs `db.init_db()` to initialize tables, WAL mode, foreign keys, and run pending migrations up to current version (v14).
+  2. Runs `db.init_db()` to initialize tables, WAL mode, foreign keys, and run pending migrations up to current version (v15).
   3. Executes `db.ensure_env_seed(SOURCE_CHANNELS)` (only if the supplier table is completely empty).
   4. Initializes the AI engine (`ai_rephraser.init_groq()`).
   5. Connects the Telethon user client (`client`) and optionally starts the admin bot client (`bot_client`).
@@ -249,11 +256,11 @@ api tele/
     - `v12`: Admin-managed custom-emoji headers (`headers` table, `listings.header_id`).
     - `v13`: Ingest crash recovery (`listings.received_at`, index `idx_listings_received_at`) and persistent post sequence (`app_settings.post_counter`).
     - `v14`: Multi-account session storage and forwarding account management (`forward_accounts` table, `idx_fwd_acc_name`).
+    - `v15`: Per-copy forwarder attribution (`forwardings.forwarded_by`) so SOLD cleanup deletes each forwarded copy with the account that sent it.
 - **`storage.repositories.listings`:**
   - `insert_listing(...)`: Creates a listing record with status `held` and `hold_until = now + QUARANTINE_SECONDS (0s default)`.
-  - `claim_held_listing(...)`: Atomically queries `listings` for expired held records, groups duplicates by fingerprint, selects the oldest row as the winner, marks duplicate twins as `skipped_duplicate`, and transitions the winner to `received`.
-  - `claim_listing_for_publish(...)`: Atomically transitions an approved/auto listing to `publishing` with a twin check, ensuring that two concurrent workers cannot publish identical listings.
-  - `find_recent_similar_listing(...)`: Fingerprint match within `DEDUP_HOURS` (8 hours) for published/active listings, and within `REJECT_MEMORY_MINUTES` (3 hours) for admin-rejected listings.
+  - `claim_held_listing(...)`: Atomically transitions an eligible `held` record to `claimed` when no older row with the same fingerprint exists within `DEDUP_HOURS` (8 hours) for active/published statuses or within `REJECT_MEMORY_MINUTES` (3 hours) for `rejected`/`skipped_admin` rows; marks concurrent held twins as `skipped_duplicate`.
+  - `claim_listing_for_publish(...)` & `assert_still_unique(...)`: Atomically transition an approved/auto listing to `publishing` with a committed-twin check, ensuring that two concurrent paths cannot publish identical listings.
 - **`storage.repositories.headers`:**
   - `headers` table stores `emoji_json` representing `[{alt, document_id}]`.
   - `resolve_header_for_listing(listing_id)`: Implements **random-but-sticky** selection. On the first call, it picks a random header from the pool, writes it to `listings.header_id`, and permanently locks it to that listing. Previews and final publications share the exact same header.

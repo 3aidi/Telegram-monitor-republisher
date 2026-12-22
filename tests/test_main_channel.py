@@ -1,7 +1,6 @@
 """Tests: MainChannelConfigTests (split from test_system.py, asserts unchanged)."""
 
 from tests._common import *  # noqa: F401,F403
-from tests._common import _P5FakeBot, _P5FakeEvent, _P5FakeFwdFrom, _P5FakeMsg, _P5FakeUserClient, _utf16_to_char  # noqa: F401
 
 
 class MainChannelConfigTests(unittest.TestCase):
@@ -159,7 +158,7 @@ class MainChannelConfigTests(unittest.TestCase):
         mock_user = MockSender()
         mock_fwd = MockSender()
         admin_bot.set_user_client(mock_user)
-        admin_bot.set_forward_client(mock_fwd)
+        admin_bot.set_forward_clients([mock_fwd])
         old_dest = admin_bot.DEST_CHANNEL
         admin_bot.DEST_CHANNEL = "@main_dest"
 
@@ -200,7 +199,7 @@ class MainChannelConfigTests(unittest.TestCase):
         finally:
             admin_bot.DEST_CHANNEL = old_dest
             admin_bot.set_user_client(None)
-            admin_bot.set_forward_client(None)
+            admin_bot.set_forward_clients([])
 
     def test_migration_v15_adds_forwarded_by(self):
         """A pre-v15 DB gains forwardings.forwarded_by; the marker reaches 15."""
@@ -426,9 +425,10 @@ class MainChannelConfigTests(unittest.TestCase):
 
     def test_skip_notification_escapes_supplier_name(self):
         """MD-1: a display name with Markdown characters stays literal in the card."""
-        import admin_bot
+        import admin_bot  # noqa: F401
+        from admin.notifications import _skip_notification
 
-        text, buttons = admin_bot._skip_notification({
+        text, buttons = _skip_notification({
             "skip_id": 1,
             "reason": "no_content",
             "listing_id": 5,
@@ -614,7 +614,8 @@ class MainChannelConfigTests(unittest.TestCase):
                 self.left_dialogs.append(entity)
 
         fake_fwd = FakeClient()
-        admin_bot.set_forward_client(fake_fwd)
+        fake_fwd2 = FakeClient()
+        admin_bot.set_forward_clients([fake_fwd, fake_fwd2])
 
         class FakeBot:
             def __init__(self):
@@ -656,4 +657,6 @@ class MainChannelConfigTests(unittest.TestCase):
 
         self.assertEqual(len(fake_fwd.left_dialogs), 1)
         self.assertEqual(str(fake_fwd.left_dialogs[0]), "-100999888")
-        admin_bot.set_forward_client(None)
+        self.assertEqual(len(fake_fwd2.left_dialogs), 1)
+        self.assertEqual(str(fake_fwd2.left_dialogs[0]), "-100999888")
+        admin_bot.set_forward_clients([])

@@ -74,32 +74,6 @@ def deterministic_fallback_publish_ok(
     return True
 
 
-def buy_auto_publish_ok(
-    intent: str,
-    paused: bool,
-    body_ok: bool,
-    has_payment_proof: Optional[str],
-    rendered_body: Optional[Any] = None,
-    risky_keyword: Optional[str] = None,
-    category_blocked: Optional[str] = None,
-) -> bool:
-    """Gate the buy-intent auto-publish.
-
-    A buy demand auto-publishes when it has a substantive sanitized body and no
-    payment-proof signal — prices and platforms never factor into the decision.
-    Also enforces buyer framing, category blocklist, and pause state.
-    """
-    return (
-        intent == "buy"
-        and not paused
-        and body_ok
-        and not has_payment_proof
-        and not risky_keyword
-        and not category_blocked
-        and (rendered_body is None or rules.check_buyer_framing(rendered_body))
-    )
-
-
 def auto_publish_ok(
     intent: str,
     paused: bool,
@@ -287,7 +261,7 @@ async def _evaluate_listing(
                     content_lines=content_lines,
                     platform=fb_platform,
                     contact_username=m.CONTACT_USERNAME,
-                    header_emoji=await m.header_emoji_for_listing(listing_id),
+                    header_emoji=await db.header_emoji_for_listing(listing_id),
                     post_number=post_number,
                     source_text=raw_text,
                 )
@@ -660,7 +634,7 @@ async def process_edited_message(
         if all_gates_pass:
             # Edit the published post
             platform_name = (analysis.get("platform") if analysis else None) or existing.get("platform_name")
-            header_emoji = await m.header_emoji_for_listing(existing["id"])
+            header_emoji = await db.header_emoji_for_listing(existing["id"])
             updated_text, entities = parser.build_ai_message(
                 content_lines=sanitized_lines,
                 platform=platform_name,

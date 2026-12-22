@@ -1,19 +1,10 @@
-"""Duplicate listing detection for the republisher.
+"""Pre-AI deterministic filters, platform/category checks, and chatter screening."""
 
-Stolen/blocked-content filtering is performed by the AI analysis
-(ai_rephraser.analyze_message → blocked flag); this module only handles
-fingerprint-based duplicate detection. Every check returns a named reason
-string so the caller can log the exact rule that skipped a message.
-"""
-
-import logging
 import os
 import re
 import unicodedata
 from typing import Optional, Set
 import emoji
-import storage.db as db
-logger = logging.getLogger("filters")
 
 # Named skip reasons produced by this module's filters.
 REASON_DUPLICATE = "duplicate"
@@ -140,72 +131,6 @@ def check_category_blocked(text: str, platform: Optional[str] = None, blocked_ca
             return cat
         if known_in_cat and any(re.search(rf"\b{re.escape(item)}\b", t) for item in known_in_cat):
             return cat
-    return None
-
-
-def is_duplicate_listing(
-    clean_text: str,
-    hours: int = 8,
-    price: Optional[float] = None,
-    exclude_listing_id: Optional[int] = None,
-    db_path: Optional[str] = None,
-) -> bool:
-    """
-    Check if a similar listing (normalized text + price fingerprint) was
-    processed in the last N hours. This is content-based — a re-post with a
-    new Telegram message id is still caught, while the same product at a
-    different price is NOT.
-
-    ``exclude_listing_id`` skips the caller's own row: the current listing
-    carries the same fingerprint from insert time, and must never match itself.
-    """
-    if not (clean_text or "").strip():
-        return False
-
-    existing = db.find_recent_similar_listing(
-        clean_text=clean_text,
-        hours=hours,
-        price=price,
-        exclude_listing_id=exclude_listing_id,
-        db_path=db_path,
-    )
-
-    if existing:
-        logger.info(
-            "Duplicate detected (matches listing #%s created at %s)",
-            existing.get("id"),
-            existing.get("created_at"),
-        )
-        return True
-
-    return False
-
-
-def check_filters(
-    clean_text: str,
-    hours: int = 8,
-    price: Optional[float] = None,
-    exclude_listing_id: Optional[int] = None,
-    db_path: Optional[str] = None,
-) -> Optional[str]:
-    """Run the pre-AI filter chain and return the name of the first rule that
-    skips the message, or None if every filter passes.
-
-    Each check returns a specific reason string (never a bare counter) so the
-    caller logs which rule fired (see db.log_skip).
-    """
-    if not (clean_text or "").strip():
-        return REASON_NO_CONTENT
-
-    if is_duplicate_listing(
-        clean_text,
-        hours=hours,
-        price=price,
-        exclude_listing_id=exclude_listing_id,
-        db_path=db_path,
-    ):
-        return REASON_DUPLICATE
-
     return None
 
 

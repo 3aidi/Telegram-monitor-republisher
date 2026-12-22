@@ -62,14 +62,6 @@ def _custom_emoji_spans(message) -> List[Dict[str, object]]:
     return found
 
 
-def _extract_custom_emoji(message) -> List[Dict[str, object]]:
-    """The custom emoji of a message as plain {"alt", "doc_id"} parts, in order."""
-    return [
-        {"alt": span["alt"], "doc_id": span["doc_id"]}
-        for span in _custom_emoji_spans(message)
-    ]
-
-
 def _non_emoji_residue(message, spans: List[Dict[str, object]]) -> str:
     """Whatever text a message holds OUTSIDE its custom emoji, whitespace stripped.
 
@@ -143,12 +135,6 @@ def _headers_menu_payload(headers: List[dict], prefix_note: str = "") -> Tuple[s
     footer = f"{ab.texts.LINE}\nTap a number to delete:"
     parts.append(footer)
     return "".join(parts), entities
-
-
-def _headers_menu_text(headers: List[dict]) -> str:
-    """Caption for the header list. Empty state points at the Add row below it."""
-    text, _ = _headers_menu_payload(headers)
-    return text
 
 
 def _headers_buttons(headers: List[dict], undo_header_id: Optional[int] = None) -> List[List[object]]:
@@ -236,11 +222,6 @@ def _channel_view_buttons(listing: dict) -> List[List[object]]:
     if listing.get("published_message_id") and listing.get("status") != "sold":
         buttons.append([Button.inline(ab.texts.BTN_SOLD, data=f"sold:{listing['id']}")])
     return buttons
-
-
-def _asleep_label() -> str:
-    """Label for the 'I'm Asleep' toggle button (mirrors the pause label)."""
-    return ab.texts.BTN_AWAKE if ab.db.is_buyer_asleep() else ab.texts.BTN_ASLEEP
 
 
 async def _message_delete_send(

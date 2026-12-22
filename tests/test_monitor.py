@@ -1,7 +1,7 @@
 """Tests: TestMonitorSystem (split from test_system.py, asserts unchanged)."""
 
 from tests._common import *  # noqa: F401,F403
-from tests._common import _P5FakeBot, _P5FakeEvent, _P5FakeFwdFrom, _P5FakeMsg, _P5FakeUserClient, _utf16_to_char  # noqa: F401
+from tests._common import _utf16_to_char
 
 
 class TestMonitorSystem(unittest.TestCase):
@@ -529,8 +529,8 @@ class TestMonitorSystem(unittest.TestCase):
         suppliers = db.list_suppliers(active_only=True, db_path=TEST_DB)
         self.assertGreaterEqual(len(suppliers), 2)
 
-        # Remove supplier
-        db.remove_supplier("supplier_test2", db_path=TEST_DB)
+        # Deactivate supplier
+        db.set_supplier_active("supplier_test2", False, db_path=TEST_DB)
         sup2 = db.get_supplier_by_chat(chat_id=-100222, db_path=TEST_DB)
         self.assertEqual(sup2["active"], 0)
 
@@ -595,15 +595,7 @@ class TestMonitorSystem(unittest.TestCase):
         self.assertEqual(kept["channel_id"], -100502)
         self.assertIsNone(db.get_supplier_by_id(drop, db_path=db_path))
 
-    @staticmethod
-    def _fresh_db(name: str) -> str:
-        path = os.path.join(tempfile.gettempdir(), name)
-        try:
-            os.remove(path)
-        except OSError:
-            pass
-        db.init_db(path)
-        return path
+    _fresh_db = staticmethod(fresh_db)
 
     def test_db_env_seed_bootstrap_once_and_never_again(self):
         """Fresh/empty DB + populated SOURCE_CHANNELS -> seeded once and the marker
@@ -718,13 +710,14 @@ class TestMonitorSystem(unittest.TestCase):
     def test_zero_suppliers_resolved_alert_text(self):
         """The startup watchdog alert only fires when something IS configured but
         nothing resolved (0 configured suppliers is a calm, valid state)."""
-        import main as main_mod
+        import main as main_mod  # noqa: F401
+        from pipeline.ingest import zero_resolved_suppliers_alert_text
 
-        self.assertIsNone(main_mod.zero_resolved_suppliers_alert_text(0, 0))
-        self.assertIsNone(main_mod.zero_resolved_suppliers_alert_text(0, 5))
-        self.assertIsNone(main_mod.zero_resolved_suppliers_alert_text(5, 5))
-        self.assertIsNone(main_mod.zero_resolved_suppliers_alert_text(5, 3))
-        text = main_mod.zero_resolved_suppliers_alert_text(5, 0)
+        self.assertIsNone(zero_resolved_suppliers_alert_text(0, 0))
+        self.assertIsNone(zero_resolved_suppliers_alert_text(0, 5))
+        self.assertIsNone(zero_resolved_suppliers_alert_text(5, 5))
+        self.assertIsNone(zero_resolved_suppliers_alert_text(5, 3))
+        text = zero_resolved_suppliers_alert_text(5, 0)
         self.assertIsNotNone(text)
         self.assertIn("0 of 5", text)
         self.assertIn("MONITORING NOTHING", text)
@@ -981,8 +974,8 @@ class TestMonitorSystem(unittest.TestCase):
             game_name="bybit",
             rank_tier=None,
             status="published",
-            raw_text="WTS Bybit verified account $100",
-            clean_text="WTS Bybit verified account $100",
+            raw_text="WTS Bybit corporate tier-2 account $100",
+            clean_text="WTS Bybit corporate tier-2 account $100",
             published_message_id=5001,
             db_path=TEST_DB,
         )
@@ -995,53 +988,80 @@ class TestMonitorSystem(unittest.TestCase):
             game_name="bybit",
             rank_tier=None,
             status="published",
-            raw_text="WTS Bybit verified account $100",
-            clean_text="WTS Bybit verified account $100",
+            raw_text="WTS Bybit corporate tier-2 account $100",
+            clean_text="WTS Bybit corporate tier-2 account $100",
             published_message_id=5001,
             db_path=TEST_DB,
         )
         self.assertEqual(second_id, listing_id)
 
-        # Duplicate detection is content-based: fingerprint of (text + price),
-        # so a re-post with a NEW message id is still caught...
+        # Duplicate detection is content-based via claim_held_listing: a held
+        # re-post with a NEW message id loses its claim to the published winner.
         db.set_listing_fingerprint(
-            listing_id, clean_text="WTS Bybit verified account $100",
+            listing_id, clean_text="WTS Bybit corporate tier-2 account $100",
             price=100.0, db_path=TEST_DB,
         )
-        is_dup = filters.is_duplicate_listing(
-            clean_text="WTS Bybit verified account $100",
-            hours=48, price=100.0, db_path=TEST_DB,
+        dup_exact = db.insert_listing(
+            supplier_id=sup["id"],
+            source_message_id=1002,
+            game_name="bybit",
+            rank_tier=None,
+            status="held",
+            raw_text="WTS Bybit corporate tier-2 account $100",
+            clean_text="WTS Bybit corporate tier-2 account $100",
+            fingerprint=db.make_listing_fingerprint(
+                "WTS Bybit corporate tier-2 account $100", price=100.0
+            ),
+            db_path=TEST_DB,
         )
-        self.assertTrue(is_dup)
+        self.assertEqual(
+            db.claim_held_listing(dup_exact, hours=48, db_path=TEST_DB),
+            listing_id,
+        )
+        db.mark_duplicate_of(dup_exact, listing_id, db_path=TEST_DB)
 
         # Task 6: with DEDUP_IGNORE_PRICE=1 (default), price variations are caught as duplicates
-        is_dup_price = filters.is_duplicate_listing(
-            clean_text="WTS Bybit verified account $100",
-            hours=48, price=150.0, db_path=TEST_DB,
-        )
-        self.assertTrue(is_dup_price)
-
-        # And a different product entirely is not a duplicate.
-        is_not_dup = filters.is_duplicate_listing(
-            clean_text="WTS Crypto.com account $150",
-            hours=48, price=150.0, db_path=TEST_DB,
-        )
-        self.assertFalse(is_not_dup)
-
-        # Named-rule pipeline: duplicate fires with its reason, clean passes.
-        self.assertEqual(
-            filters.check_filters(
-                "WTS Bybit verified account $100", hours=48, price=100.0, db_path=TEST_DB,
+        dup_price = db.insert_listing(
+            supplier_id=sup["id"],
+            source_message_id=1003,
+            game_name="bybit",
+            rank_tier=None,
+            status="held",
+            raw_text="WTS Bybit corporate tier-2 account $150",
+            clean_text="WTS Bybit corporate tier-2 account $150",
+            fingerprint=db.make_listing_fingerprint(
+                "WTS Bybit corporate tier-2 account $150", price=150.0
             ),
-            filters.REASON_DUPLICATE,
-        )
-        self.assertIsNone(
-            filters.check_filters(
-                "WTS Crypto.com account $150", hours=48, price=150.0, db_path=TEST_DB,
-            )
+            db_path=TEST_DB,
         )
         self.assertEqual(
-            filters.check_filters("   ", hours=48, db_path=TEST_DB),
+            db.claim_held_listing(dup_price, hours=48, db_path=TEST_DB),
+            listing_id,
+        )
+        db.mark_duplicate_of(dup_price, listing_id, db_path=TEST_DB)
+
+        # And a different product entirely wins its own claim.
+        distinct = db.insert_listing(
+            supplier_id=sup["id"],
+            source_message_id=1004,
+            game_name="crypto.com",
+            rank_tier=None,
+            status="held",
+            raw_text="WTS Crypto.com account $150",
+            clean_text="WTS Crypto.com account $150",
+            fingerprint=db.make_listing_fingerprint(
+                "WTS Crypto.com account $150", price=150.0
+            ),
+            db_path=TEST_DB,
+        )
+        self.assertEqual(
+            db.claim_held_listing(distinct, hours=48, db_path=TEST_DB),
+            distinct,
+        )
+
+        # Empty/whitespace body fires REASON_NO_CONTENT in deterministic pre-filter.
+        self.assertEqual(
+            filters.obvious_non_listing("   "),
             filters.REASON_NO_CONTENT,
         )
 
@@ -1143,23 +1163,24 @@ class TestMonitorSystem(unittest.TestCase):
         first_id = db.insert_listing(
             supplier_id=sup_id, source_message_id=60001,
             game_name="bybit", rank_tier=None,
-            status="received",
+            status="held",
             raw_text=text, clean_text=text, fingerprint=fp, db_path=TEST_DB,
         )
         twin_id = db.insert_listing(
             supplier_id=sup_id, source_message_id=60002,
             game_name="bybit", rank_tier=None,
-            status="received",
+            status="held",
             raw_text=text, clean_text=text, fingerprint=fp, db_path=TEST_DB,
         )
-        block = db.find_recent_similar_listing(
-            text, price=100.0, exclude_listing_id=twin_id, db_path=TEST_DB
+        self.assertEqual(
+            db.claim_held_listing(twin_id, db_path=TEST_DB),
+            first_id,
+            "concurrent twin must lose claim to the earlier held row (CONC-2)",
         )
-        self.assertIsNotNone(
-            block,
-            "concurrent twin must be blocked by the in-flight row (CONC-2)",
+        self.assertEqual(
+            db.claim_held_listing(first_id, db_path=TEST_DB),
+            first_id,
         )
-        self.assertEqual(block["id"], first_id)
 
     def test_duplicate_check_never_matches_self(self):
         db.add_supplier("@self_src", channel_id=-100402, db_path=TEST_DB)
@@ -1169,13 +1190,18 @@ class TestMonitorSystem(unittest.TestCase):
         listing_id = db.insert_listing(
             supplier_id=sup_id, source_message_id=60003,
             game_name="wise", rank_tier=None,
-            status="pending_approval",
+            status="held",
             raw_text=text, clean_text=text, fingerprint=fp, db_path=TEST_DB,
         )
-        match = db.find_recent_similar_listing(
-            text, price=200.0, exclude_listing_id=listing_id, db_path=TEST_DB
+        self.assertEqual(
+            db.claim_held_listing(listing_id, db_path=TEST_DB),
+            listing_id,
+            "a listing must never count as its own duplicate",
         )
-        self.assertIsNone(match, "a listing must never count as its own duplicate")
+        db.update_listing_status(listing_id, "pending_approval", db_path=TEST_DB)
+        ok, twin = db.assert_still_unique(listing_id, db_path=TEST_DB)
+        self.assertTrue(ok)
+        self.assertIsNone(twin)
 
     def test_stale_received_row_does_not_blind_dedup(self):
         db.add_supplier("@stale_src", channel_id=-100403, db_path=TEST_DB)
@@ -1193,43 +1219,48 @@ class TestMonitorSystem(unittest.TestCase):
             conn.execute(
                 "UPDATE listings SET created_at = ? WHERE id = ?", (old_ts, stale_id)
             )
-        match = db.find_recent_similar_listing(text, price=150.0, db_path=TEST_DB)
-        self.assertIsNone(
-            match, "stale received row must not blind the dedup window"
-        )
         fresh_id = db.insert_listing(
             supplier_id=sup_id, source_message_id=60005,
             game_name=None, rank_tier=None,
-            status="received",
+            status="held",
             raw_text=text, clean_text=text, fingerprint=fp, db_path=TEST_DB,
         )
         twin_id = db.insert_listing(
             supplier_id=sup_id, source_message_id=60006,
             game_name=None, rank_tier=None,
-            status="received",
+            status="held",
             raw_text=text, clean_text=text, fingerprint=fp, db_path=TEST_DB,
         )
-        block = db.find_recent_similar_listing(
-            text, price=150.0, exclude_listing_id=twin_id, db_path=TEST_DB
+        self.assertEqual(
+            db.claim_held_listing(fresh_id, db_path=TEST_DB),
+            fresh_id,
+            "stale received row must not blind the quarantine claim",
         )
-        self.assertIsNotNone(block)
-        self.assertEqual(block["id"], fresh_id)
+        self.assertEqual(
+            db.claim_held_listing(twin_id, db_path=TEST_DB),
+            fresh_id,
+        )
 
     def test_processing_lock_released_after_processing(self):
         """REG (CONC-3): per-message in-flight locks serialize identical
         concurrent messages and are removed from the lock dict once processing
         finishes — no dead entries leak."""
         import asyncio
-        import main as main_mod
+        import main as main_mod  # noqa: F401
+        from pipeline.ingest import (
+            _acquire_processing_lock,
+            _processing_locks,
+            _release_processing_lock,
+        )
 
-        main_mod._processing_locks.clear()
+        _processing_locks.clear()
         runs = []
         gate = asyncio.Event()
 
         async def worker(name, wait_for_twin):
             if wait_for_twin:
                 await gate.wait()
-            entry = main_mod._acquire_processing_lock(42, 800001)
+            entry = _acquire_processing_lock(42, 800001)
             try:
                 async with entry.lock:
                     runs.append(name)
@@ -1237,7 +1268,7 @@ class TestMonitorSystem(unittest.TestCase):
                         gate.set()
                         await asyncio.sleep(0.02)
             finally:
-                main_mod._release_processing_lock(42, 800001, entry)
+                _release_processing_lock(42, 800001, entry)
 
         async def scenario():
             await asyncio.gather(
@@ -1248,7 +1279,7 @@ class TestMonitorSystem(unittest.TestCase):
         asyncio.run(scenario())
         self.assertEqual(runs, ["A", "B"], "twin messages must be serialized")
         self.assertEqual(
-            main_mod._processing_locks, {}, "lock entries must not leak"
+            _processing_locks, {}, "lock entries must not leak"
         )
 
     def test_db_platform_fields_persisted(self):
@@ -1593,38 +1624,48 @@ class TestMonitorSystem(unittest.TestCase):
         self.assertFalse(db.is_paused(db_path=TEST_DB))
 
     def test_buy_auto_publish_gate_respects_pause(self):
-        """'All Stop' must gate the buy-intent auto-publish; manual Approve is separate."""
-        import main as main_mod
-        # Unpaused + full conditions -> auto-publish.
-        self.assertTrue(main_mod.buy_auto_publish_ok(
+        """'All Stop' must gate auto_publish_ok; manual Approve is separate."""
+        import main as main_mod  # noqa: F401
+        from pipeline.evaluate import auto_publish_ok
+        # Unpaused + full conditions -> auto-publish for valid buy/sell intents.
+        self.assertTrue(auto_publish_ok(
             intent="buy", paused=False, body_ok=True, has_payment_proof=None,
+            rendered_body="WTB Bybit KYC",
+        ))
+        self.assertTrue(auto_publish_ok(
+            intent="sell", paused=False, body_ok=True, has_payment_proof=None,
         ))
         # Paused -> NEVER auto-publishes; routes to manual approval instead.
-        self.assertFalse(main_mod.buy_auto_publish_ok(
+        self.assertFalse(auto_publish_ok(
             intent="buy", paused=True, body_ok=True, has_payment_proof=None,
         ))
         # Unpaused, the other gates still route to manual review.
-        self.assertFalse(main_mod.buy_auto_publish_ok(
+        self.assertFalse(auto_publish_ok(
             intent="buy", paused=False, body_ok=False, has_payment_proof=None,
         ))
-        self.assertFalse(main_mod.buy_auto_publish_ok(
+        self.assertFalse(auto_publish_ok(
             intent="buy", paused=False, body_ok=True, has_payment_proof="paid $40 receipt",
         ))
-        self.assertFalse(main_mod.buy_auto_publish_ok(
-            intent="sell", paused=False, body_ok=True, has_payment_proof=None,
+        self.assertFalse(auto_publish_ok(
+            intent="buy", paused=False, body_ok=True, has_payment_proof=None,
+            rendered_body="WTS Bybit KYC in stock",
+        ))
+        self.assertFalse(auto_publish_ok(
+            intent="unknown", paused=False, body_ok=True, has_payment_proof=None,
         ))
 
     def test_deterministic_fallback_gate_respects_pause(self):
         """'All Stop' must gate the deterministic AI-down fallback auto-publish,
         and fallback never auto-publishes unless FALLBACK_AUTOPUBLISH=1."""
         import main as main_mod
+        from pipeline.evaluate import deterministic_fallback_publish_ok
         old_fb = main_mod.DETERMINISTIC_FALLBACK
         old_ap = main_mod.FALLBACK_AUTOPUBLISH
         main_mod.DETERMINISTIC_FALLBACK = True
         try:
             # Default: FALLBACK_AUTOPUBLISH is False -> never auto-publishes
             main_mod.FALLBACK_AUTOPUBLISH = False
-            self.assertFalse(main_mod.deterministic_fallback_publish_ok(
+            self.assertFalse(deterministic_fallback_publish_ok(
                 paused=False, risky_keyword=None, has_payment_proof=None,
                 has_clear_signal=True, body_ok=True,
                 raw_text="WTB Netflix account", platform="netflix",
@@ -1632,29 +1673,29 @@ class TestMonitorSystem(unittest.TestCase):
 
             # When enabled: auto-publishes if clean buy listing and unpaused
             main_mod.FALLBACK_AUTOPUBLISH = True
-            self.assertTrue(main_mod.deterministic_fallback_publish_ok(
+            self.assertTrue(deterministic_fallback_publish_ok(
                 paused=False, risky_keyword=None, has_payment_proof=None,
                 has_clear_signal=True, body_ok=True,
                 raw_text="WTB Netflix account", platform="netflix",
             ))
             # Paused -> fallback listing routes to manual review, never auto-publishes.
-            self.assertFalse(main_mod.deterministic_fallback_publish_ok(
+            self.assertFalse(deterministic_fallback_publish_ok(
                 paused=True, risky_keyword=None, has_payment_proof=None,
                 has_clear_signal=True, body_ok=True,
                 raw_text="WTB Netflix account", platform="netflix",
             ))
             # Unpaused, the safety valves still route to manual review.
-            self.assertFalse(main_mod.deterministic_fallback_publish_ok(
+            self.assertFalse(deterministic_fallback_publish_ok(
                 paused=False, risky_keyword="hacked", has_payment_proof=None,
                 has_clear_signal=True, body_ok=True,
                 raw_text="WTB Netflix account", platform="netflix",
             ))
-            self.assertFalse(main_mod.deterministic_fallback_publish_ok(
+            self.assertFalse(deterministic_fallback_publish_ok(
                 paused=False, risky_keyword=None, has_payment_proof="receipt shown",
                 has_clear_signal=True, body_ok=True,
                 raw_text="WTB Netflix account", platform="netflix",
             ))
-            self.assertFalse(main_mod.deterministic_fallback_publish_ok(
+            self.assertFalse(deterministic_fallback_publish_ok(
                 paused=False, risky_keyword=None, has_payment_proof=None,
                 has_clear_signal=False, body_ok=True,
                 raw_text="WTB Netflix account", platform="netflix",
@@ -1771,7 +1812,7 @@ class TestMonitorSystem(unittest.TestCase):
             db.DEFAULT_DB_PATH = old_default
 
     def test_asleep_label_helper(self):
-        """The home button label mirrors the current awake/asleep state."""
+        """The Home screen badge mirrors the current awake/asleep state."""
         import admin_bot  # loads .env (load_dotenv) — imported lazily so the
         # no-key AI tests above run against a clean environment first.
 
@@ -1779,9 +1820,9 @@ class TestMonitorSystem(unittest.TestCase):
         try:
             db.DEFAULT_DB_PATH = TEST_DB
             db.set_buyer_asleep(False, db_path=TEST_DB)
-            self.assertEqual(admin_bot._asleep_label(), "💤 I'm Asleep")
+            self.assertIn("☀️ Online", admin_bot._home_text())
             db.set_buyer_asleep(True, db_path=TEST_DB)
-            self.assertEqual(admin_bot._asleep_label(), "☀️ I'm Awake")
+            self.assertIn("💤 Away", admin_bot._home_text())
             db.set_buyer_asleep(False, db_path=TEST_DB)
         finally:
             db.DEFAULT_DB_PATH = old_default
@@ -1815,9 +1856,10 @@ class TestMonitorSystem(unittest.TestCase):
     def test_skip_notification_render(self):
         """One skip renders as a one-line notification with a Re-review button
         and (when resolvable) a source-channel link."""
-        import admin_bot
+        import admin_bot  # noqa: F401
+        from admin.notifications import _skip_notification
 
-        text, buttons = admin_bot._skip_notification({
+        text, buttons = _skip_notification({
             "skip_id": 42,
             "channel_username": "kycgroupke",
             "message_id": 9001,
@@ -2374,16 +2416,17 @@ class TestMonitorSystem(unittest.TestCase):
 
     def test_tgram_chat_link_helper(self):
         import admin_bot
+        from admin.ui import _tgram_chat_link
         self.assertEqual(
-            admin_bot._tgram_chat_link("@aidikyc", 29),
+            _tgram_chat_link("@aidikyc", 29),
             "https://t.me/aidikyc/29",
         )
         self.assertEqual(
-            admin_bot._tgram_chat_link("-1004353573428", 7),
+            _tgram_chat_link("-1004353573428", 7),
             "https://t.me/c/4353573428/7",
         )
-        self.assertIsNone(admin_bot._tgram_chat_link("", 3))
-        self.assertIsNone(admin_bot._tgram_chat_link("@x", None))
+        self.assertIsNone(_tgram_chat_link("", 3))
+        self.assertIsNone(_tgram_chat_link("@x", None))
         # Source links: by username or supergroup id, using the source message id
         self.assertEqual(
             admin_bot._source_url({"supplier_username": "aro_onn", "source_message_id": 99}),

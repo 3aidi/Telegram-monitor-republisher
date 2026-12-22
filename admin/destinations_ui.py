@@ -124,12 +124,7 @@ def _destination_label(d: dict) -> str:
     return ref or "?"
 
 
-from core.runtime import (
-    destination_username as _destination_username,  # noqa: F401
-    destination_open_url,
-    format_destination_health_report,  # noqa: F401  (re-export for admin handlers)
-    leave_destination_chat,  # noqa: F401  (re-export for admin.callbacks)
-)
+from core.runtime import destination_open_url
 
 
 def _destination_open_button(chat_ref, label: str = ab.texts.BTN_OPEN_CHAT):

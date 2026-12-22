@@ -33,31 +33,30 @@ Key characteristics that color every design decision:
 
 ## 2. Tech stack & runtime
 
-- **Python 3.x**, `asyncio`, **Telethon** (`TelegramClient`) for both the user
-  session and the admin bot session.
-- **SQLite** via stdlib `sqlite3` (wrapped by `db.py`).
+- **Python 3.12**, `asyncio`, **Telethon** (`TelegramClient`) for the user
+  session, the admin bot session, and optional forwarder sessions.
+- **SQLite** via stdlib `sqlite3` (wrapped by `storage/db.py` and `storage/repositories/`).
 - **Groq** for AI analysis/rephrasing (primary), **OpenRouter** as a free
-  fallback provider. `prompt` in `ai_rephraser.py`.
+  fallback provider (`services/ai_rephraser.py`).
 - `python-dotenv` loads `.env`. Logging: rotating `monitor.log` + console.
 - Windows is the primary dev OS; the repo ships `run.ps1`, `start_aws.ps1`,
-  `stop_aws.ps1` and a GitHub Actions deploy workflow.
+  `stop_aws.ps1` (forwarding to `scripts/*.ps1`) and a GitHub Actions deploy workflow.
 
 ---
 
-## 3. File map
+## 3. Package & file map
 
-| File | Role |
+| Path | Role |
 |---|---|
-| `main.py` | **Orchestrator / entry point.** Config, logging, single-instance guard, Telethon user client, event handlers, the full supplier→published pipeline, backfill, workers, reconnect loop. `python main.py` starts the monitor; `--manual` starts the admin bot + user session **without** ingestion/publishing. |
-| `admin_bot.py` | **Admin bot.** Inline keyboards, `/commands`, listing approval/skip/edit flows, preview, sources & supplier management, skip digests, status screens. |
-| `ai_rephraser.py` | **AI engine.** `analyze_message(raw_text) -> dict | None` — one call decides everything (is_listing, blocked, platform, intent, header, content lines). Groq + OpenRouter fallback, caching, retries, JSON cleanup. |
-| `parser.py` | **Formatting module.** `build_ai_message(...) -> (text, entities)` builds the final post shell + all `MessageEntityCustomEmoji`/link entities; price extraction; body sanitizer (`sanitize_body_lines`); buyer-header validation. |
-| `countries.py` | **Country→flag system.** `COUNTRY_EMOJI` (name→custom-emoji document id), `_FLAG_ALTS` (name→exact alt emoji), detection (`detect_countries`, `canonical_of`), flag attachment (`flag_body_lines`). Bootstrapped from a dumped paste of the actual custom emoji pack. |
-| `filters.py` | **Pre-AI + fallback filters.** Duplicate detection (fingerprint+price), chatter pre-filter, payment-proof detection, blocked-keyword screen, `has_clear_listing_signal`. |
-| `db.py` | **Everything SQLite.** Schema + migrations, listings, suppliers, skips, audit log, AI cache, settings/pause/asleep toggles, env-seed, fingerprints, post numbering, stats, dedupe/merge. |
-| `publish_guard.py` | **Single shared publish lock + rate limit** (`PUBLISH_INTERVAL`) so the auto-worker and admin-approve never fire into the destination simultaneously. |
-| `test_system.py` | The **spec**. ~130 unit tests covering the pipeline, parser formatting, entity offsets, sanitizer, filters, country flags, DB, FloodWait handling, injection defense. Run with `python -m unittest test_system`. |
-| `requirements.txt` / `.env.example` / `run.ps1` / deploy workflow | Dependencies, config template, local start script, CI deploy. |
+| `main.py` | **Orchestrator / entry point.** Config validation, logging, single-instance guard, Telethon user client, forwarder pool startup, event handlers, worker lifecycle, and clean shutdown. `python main.py` starts the monitor; `--manual` starts the admin bot + user session **without** ingestion/auto-publish. |
+| `admin_bot.py` & `admin/` | **Admin bot.** `admin_bot.py` owns client setup, shared refs, and callback dispatch; `admin/commands.py`, `admin/wizard.py`, `admin/{ui,notifications,suppliers_ui,destinations_ui,review}.py`, and `admin/callbacks/{settings,suppliers,destinations,forwarders,listings}.py` implement all menus, approvals, edits, header capture, forwarder logins, and SOLD actions. |
+| `pipeline/` | **Ingestion, evaluation, publishing & workers.** `ingest.py` (supplier cache, per-message locks, quarantine insert, backfill), `evaluate.py` (`_evaluate_listing`, `auto_publish_ok`, `deterministic_fallback_publish_ok`, source edits/deletes), `publish.py` (destination publish, alerts, cascading forward queue), `workers.py` (held, approved, resolution, health, retention, backup, rephrase loops), `filters.py` (chatter, payment-proof, blocked-keyword, and category screens), `parser.py` (`build_ai_message`, UTF-16 entities, body sanitizer), `rules.py` (buyer-framing & intent regexes), `health.py` (wake events & heartbeats). |
+| `services/` | **External & stateful services.** `ai_rephraser.py` (`analyze_message` via Groq + OpenRouter fallback, JSON validation, caching), `forwarders_manager.py` (QR & phone/2FA forwarder logins + destination auto-join), `fsm.py` (`PersistentDict` backed by SQLite), `publish_guard.py` (single shared publish lock, rate limit, FloodWait retry, destination confirmation). |
+| `domain/countries.py` | **Country→flag system.** `COUNTRY_EMOJI` (name→custom-emoji document id), `_FLAG_ALTS` (name→exact alt emoji), detection (`detect_countries`, `canonical_of`), flag attachment (`flag_body_lines`). |
+| `core/` | **Core config, runtime & copy.** `config.py` (env helpers, POSIX `0600` permissions, startup validation), `runtime.py` (destination URL/write helpers, health report formatter, secret-redacting log filter), `texts.py` (centralized UI copy & bot menu). |
+| `storage/` | **SQLite persistence.** `storage/db.py` facade over `storage/repositories/{base,listings,suppliers,destinations,forward_accounts,headers,audit}.py`. |
+| `tests/` & `test_system.py` | **The spec.** 13 test modules under `tests/` aggregated by `test_system.py` (348+ unit and handler-level tests). Run with `python -m unittest test_system`. |
+| `scripts/` & `add_forwarder.py` | Operational PowerShell helpers (`run.ps1`, `start_aws.ps1`, `stop_aws.ps1`) and standalone forwarder CLI (`python add_forwarder.py`). |
 
 ---
 
@@ -82,31 +81,23 @@ Key characteristics that color every design decision:
 
 ## 5. The end-to-end message pipeline
 
-This is the heart of the app. Entry: `main.process_supplier_message` →
+This is the heart of the app. Entry: `pipeline.ingest.process_supplier_message` →
 `_process_supplier_message` (serialized per `(supplier_id, source_msg_id)` by an
-in-memory asyncio lock, CONC-2; plus a **FloodWait-aware** wrapper).
-
-Order of operations for each source message:
+in-memory asyncio lock), followed by `pipeline.workers.drain_held_listings` →
+`pipeline.evaluate._evaluate_listing`:
 
 1. **Idempotency**: if `db.get_listing_by_source` already has the message, ignore (no re-processing/duplicate publishing).
-2. **Self-echo guard**: if the raw text contains our own `Contact  : @CONTACT` footer, skip as `self_echo` (stops the bot re-ingesting its own published posts).
-3. `db.insert_listing(...)` status `received`.
-4. **Step 1 — duplicate filter** (`filters.check_filters`): normalized-text + price fingerprint within `DEDUP_HOURS` → status `skipped_duplicate`, reason logged to skips table.
-5. **Step 1.5 — chatter pre-filter** (`filters.obvious_non_listing`, only if `PRE_FILTER_CHATTER=1`): obvious rules/pins/greetings skip BEFORE the AI → `skipped_chatter` (quota saver; any listing signal vetoes).
-6. **Step 1.75 — payment-proof screen** (`filters.detect_payment_proof`): a "I paid $X" message is NEVER auto-published → `pending_approval`, review prompt sent to admin.
-7. **Step 2 — AI analysis** (`ai_rephraser.analyze_message`):
-   - `None` → **deterministic fallback path** (see below) or `pending_review`.
+2. **Quarantine insert**: `db.insert_listing(...)` stores the row with status `held`, normalized fingerprint, and `hold_until = now + QUARANTINE_SECONDS` (`0` by default, waking `held_listings_worker` immediately).
+3. **Step 1 — atomic quarantine claim & dedup** (`db.claim_held_listing`): atomically promotes the oldest `held` row to `claimed` if no older matching fingerprint exists within `DEDUP_HOURS` (active/published rows) or `REJECT_MEMORY_MINUTES` (admin-skipped/rejected rows). Losers become `skipped_duplicate` with `duplicate_of` set and emit one grouped burst alert.
+4. **Step 1.5 — chatter pre-filter** (`filters.obvious_non_listing`, only if `PRE_FILTER_CHATTER=1`): obvious rules/pins/greetings skip BEFORE the AI → `skipped_chatter` (quota saver; any listing signal vetoes).
+5. **Step 1.75 — payment-proof & category screens** (`filters.detect_payment_proof`, `filters.check_category_blocked`): payment receipts or blocked categories are NEVER auto-published → routed to manual review.
+6. **Step 2 — AI analysis** (`ai_rephraser.analyze_message`):
+   - `None` → **deterministic fallback path** (`deterministic_fallback_publish_ok`, gated by `DETERMINISTIC_FALLBACK=1` and `FALLBACK_AUTOPUBLISH=1`) or `pending_approval`/`pending_review`.
    - `blocked=True` → `pending_review` (never auto-publish hacked/stolen/high-risk content).
-   - **INJECT-1 (deterministic override)**: the `filters.contains_blocked_keyword(raw)`
-     screen runs again AFTER the AI and forces `pending_review` even if the model
-     returned a lenient `blocked:false` — a prompt-injected source can never
-     talk its way into an auto-publish of stolen/hacked content. The AI prompt
-     also wraps the untrusted supplier text in a `<supplier_message>` block and
-     tells the model to treat it strictly as data.
-   - `is_listing=False` → `skipped_filter` (`not_a_listing`).
-   - else `platform`, `intent`, `header`, `content` are persisted; the AI body is sanitized (`prepare_body`) and gated:
-   - **Buy-intent gate** (`buy_auto_publish_ok`): `intent == "buy"` + not paused + substantive sanitized body (`body_ok`) + no payment-proof → **rephrase + build_ai_message + auto-publish** → status `published` + admin alert.
-   - Everything else (sell/neutral/weak body/paused/unsafe) → `pending_approval` + admin prompt with the exact gate reason.
+   - **INJECT-1 (deterministic override)**: `filters.contains_blocked_keyword(raw)` runs again AFTER the AI and forces `pending_review` even if the model returned `blocked: false`. Untrusted supplier text is wrapped in `<supplier_message>` tags.
+   - `is_listing=False` → `skipped_filter` (`not_a_listing`) or `pending_approval` when listing signals are present.
+   - else `platform`, `intent`, `content` are persisted; the AI body is sanitized (`prepare_body`) and gated via `auto_publish_ok` (not paused, valid `buy`/`sell` intent, `body_ok`, no payment proof, no risky keyword, no blocked category, and buyer framing satisfied) → `claim_listing_for_publish` + `build_ai_message` + `publish_to_destination` → status `published` + admin alert + `enqueue_destination_forwardings`.
+   - Everything else → `pending_approval` / `pending_review` + admin card.
 
 **Deterministic AI-down fallback** (`deterministic_fallback_publish_ok`, gated HARD):
 only when `DETERMINISTIC_FALLBACK=1` AND not paused AND no blocked keyword AND no
@@ -129,9 +120,9 @@ Returns a dict or `None`:
   "is_listing": true,          // false => skip or review
   "blocked": false,             // true => pending_review
   "block_reason": "",
-  "platform": "netflix",        // informational only; never gates publishing
+  "platform": "netflix",        // detected platform name
   "intent": "buy"|"sell"|"neutral",
-  "header": "WTB ✦ DM FAST",    // must pass sanitize_buyer_header or default used
+  "dm_request": true,
   "content": ["line1", "line2"],// the AI-rewritten body (emoji-free, must NOT contain prices/handles/DM-only lines)
   "price": null
 }
@@ -156,16 +147,18 @@ preview). Hard rules:
 - Layout:
   ```
   #N                               (optional, only when post_number given)
-  🔥 PLATFORM MODE 🔥 …              (fire/lightning rotate by listing_seed)
+  <sticky 3-custom-emoji WTB header from /headers pool, if configured>
+
+  PLATFORM                         (uppercase platform line, when not already in line 1)
+
   <sanitized AI body lines, each with its country flag appended if matched>
   [generated country lines for countries in source_text not in the body]
-  ────────
+  ──────────
   🤑 Price  DM
   📞 Contact  : @CONTACT
   [buyer-asleep footer if toggle ON]
   ```
-- `post_number` comes from `db.next_post_number()`; header emoji rotates by
-  `listing_seed` (`listing_id`) so preview == published.
+- `post_number` comes from `db.next_post_number()`; custom-emoji header is picked randomly once via `db.resolve_header_for_listing(listing_id)` and pinned to `listings.header_id` so preview == published.
 - **All entity offsets/lengths are UTF-16 code units** — computed with
   `_utf16_len()`, never Python `len` (multi-codepoint: 🔥=2, 🇵🇱=4, 🏴󠁧󠁢󠁳󠁣󠁴󠁿=14).
 - `_make_custom_emoji_entity(...)` is the ONLY place entities are built.
@@ -195,10 +188,9 @@ preview). Hard rules:
 
 ---
 
-## 8. Filters & publish guard (`filters.py`, `publish_guard.py`)
+## 8. Filters & publish guard (`pipeline/filters.py`, `services/publish_guard.py`)
 
-- **Duplicates**: fingerprint = NFKC-folded text + price, within `DEDUP_HOURS`
-  (`find_recent_similar_listing`). Same text at a different price is NOT a dup.
+- **Duplicates**: content fingerprint (`db.make_listing_fingerprint`, stripping price tokens by default when `DEDUP_IGNORE_PRICE=1`), enforced atomically at quarantine claim (`db.claim_held_listing` across `DEDUP_HOURS` and `REJECT_MEMORY_MINUTES`) and re-checked before publish (`db.assert_still_unique` / `db.claim_listing_for_publish`).
 - **Chatter**: conservative pattern list; any listing signal vetoes.
 - **Payment proof**: narrow vocabulary (`proof of payment`, `screenshot of...`,
   `paid ... proof`) — never auto-publish, always manual review.

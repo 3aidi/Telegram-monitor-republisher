@@ -13,7 +13,7 @@ An automated, robust Telegram channel monitor and republisher for digital accoun
    - **Crypto Platforms**: Bybit, Crypto.com, Binance, KuCoin, OKX, Coinbase, Kraken, Bitget, etc.
    - **Financial, Neobanks & Payment Gateways**: Buddybank, Indexo, Revolut, Wise, PayPal, Stripe, Payoneer, Skrill, Neteller, Shopify, etc.
    - **Cloud, VPS & KYC**: Hetzner, ChatGPT / OpenAI, AWS, DigitalOcean, OVH, etc.
-   - **Customizable**: Easily add additional platforms via `ADDITIONAL_PLATFORMS` in `.env`.
+   - **Category Filtering**: Optionally route specific categories (e.g. `kyc,neobank,exchange`) to manual review via `BLOCKED_PLATFORM_CATEGORIES` in `.env`.
 4. **Robust Price Parsing**:
    - Handles thousands separators (`$1,200` → 1200), suffix currencies (`1,200$`), decimal-comma prices (`12,50€` → 12.50), and `price:`/`rate:` prefixes.
    - Falls back to the raw message text so prices placed next to emoji badges are not missed.
@@ -50,14 +50,17 @@ An automated, robust Telegram channel monitor and republisher for digital accoun
 
 ```
 ├── main.py                  # Main entry point & background orchestration engine
-├── admin_bot.py             # Telegram bot for admin management & inline approvals
-├── test_system.py           # Comprehensive test suite (~315+ automated tests)
+├── admin_bot.py             # Admin bot hub, client setup, and callback dispatcher
+├── add_forwarder.py         # Root convenience wrapper for scripts/add_forwarder.py
+├── test_system.py           # Test suite aggregator (348+ automated tests in tests/)
 │
+├── admin/                   # Admin bot commands, wizards, UI builders, and callbacks/
 ├── core/                    # Core runtime, configuration, and UI text constants
-├── domain/                  # Domain models and country emoji mappings
-├── pipeline/                # Parser, regex filters, and business rules
-├── services/                # AI rephraser, publish guard, and forwarder manager
-├── storage/                 # Database facade and SQL repositories
+├── domain/                  # Country flag custom-emoji catalog and detection
+├── pipeline/                # Ingest, evaluation, publishing, workers, filters, parser, rules
+├── services/                # AI rephraser, FSM state, publish guard, forwarders manager
+├── storage/                 # Database facade (storage/db.py) and domain SQL repositories
+├── tests/                   # Split unit & handler-level test modules (13 modules)
 │
 ├── docs/                    # In-depth architectural & operational documentation
 │   ├── ARCHITECTURE.md      # Authoritative architectural blueprint & invariants
@@ -146,14 +149,14 @@ ADMIN_USER_ID=123456789
 CONTACT_USERNAME=@your_username
 
 # Optional extras:
-ADDITIONAL_PLATFORMS=
+# BLOCKED_PLATFORM_CATEGORIES=
 # DB_PATH=monitor.db
 # PUBLISH_INTERVAL=1.5
 # PUBLISH_MAX_RETRIES=4
 # BACKFILL_ON_START=0
 ```
 
-> **Migrating an existing database**: `db.py` auto-migrates older databases on startup (`PRAGMA user_version`). It adds the new columns, removes pre-existing duplicate rows (keeping the newest), and creates the unique index.
+> **Migrating an existing database**: `storage/db.py` (`storage/repositories/base.py`) auto-migrates older databases on startup (`PRAGMA user_version`). It adds new columns, removes pre-existing duplicate rows (keeping the newest), and creates unique indexes.
 >
 > **`SOURCE_CHANNELS` one-time seeding**: entirely optional — a fresh deployment can start with it empty and have the admin add every source through the bot's Sources menu. When set, it is read once on the first startup against an empty supplier database, and on a DB that already has supplier rows (e.g. your existing production DB) the bot detects non-empty supplier data and marks `.env` as "already seeded" **without** re-adding anything — previously deleted sources stay deleted and nothing is duplicated. From then on, `.env` is never consulted for suppliers again. Only `/reseed_from_env` re-reads it, deliberately. Starting with 0 suppliers logs a warning and runs normally (bot monitors nothing until sources are added).
 
@@ -255,10 +258,10 @@ If the bot cannot publish (e.g. temporary error), the listing is marked `approve
 
 ## Running Tests
 
-Run the unit test suite to verify parsing, database, filters, and migrations:
+Run the unit test suite to verify parsing, database, filters, handlers, and migrations:
 
 ```powershell
-python test_system.py
+python -m unittest test_system
 ```
 
 # to update code on server with libs updates

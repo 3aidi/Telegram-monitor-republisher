@@ -116,28 +116,14 @@ async def handle(bot, event, data_str):
 
     if data_str.startswith("home:"):
         home_action = data_str.split(":", 1)[1]
-        if home_action == "status":
-            await ab._message_delete_send(event, ab._status_report_text(), buttons=ab._home_button_row())
-            return True
         if home_action == "pending":
             await ab._send_pending_page(event, bot, 0)
-            return True
-        if home_action == "help":
-            await ab._message_delete_send(event, ab._help_text(), buttons=ab._home_button_row())
             return True
         if home_action == "toggle":
             paused = ab.db.is_paused()
             await ab.db.run_async(ab.db.set_paused, not paused)
             await event.answer(
                 ab.texts.PAUSE_ANSWER_ON if not paused else ab.texts.PAUSE_ANSWER_OFF
-            )
-            await ab._message_delete_send(event, ab._home_text(), buttons=ab._home_inline_keyboard())
-            return True
-        if home_action == "asleep":
-            asleep = ab.db.is_buyer_asleep()
-            await ab.db.run_async(ab.db.set_buyer_asleep, not asleep)
-            await event.answer(
-                ab.texts.ASLEEP_ANSWER_ON if not asleep else ab.texts.ASLEEP_ANSWER_OFF
             )
             await ab._message_delete_send(event, ab._home_text(), buttons=ab._home_inline_keyboard())
             return True

@@ -1,7 +1,6 @@
 """Tests: TestPhase2Verification (split from test_system.py, asserts unchanged)."""
 
 from tests._common import *  # noqa: F401,F403
-from tests._common import _P5FakeBot, _P5FakeEvent, _P5FakeFwdFrom, _P5FakeMsg, _P5FakeUserClient, _utf16_to_char  # noqa: F401
 
 
 class TestPhase2Verification(unittest.TestCase):

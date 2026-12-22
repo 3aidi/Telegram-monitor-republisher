@@ -1,7 +1,7 @@
 """Tests: TestLatencyAndDelaysPerformance (split from test_system.py, asserts unchanged)."""
 
 from tests._common import *  # noqa: F401,F403
-from tests._common import _P5FakeBot, _P5FakeEvent, _P5FakeFwdFrom, _P5FakeMsg, _P5FakeUserClient, _utf16_to_char  # noqa: F401
+from tests._common import _P5FakeBot, _P5FakeMsg, _P5FakeUserClient
 
 
 class TestLatencyAndDelaysPerformance(unittest.IsolatedAsyncioTestCase):
@@ -24,6 +24,7 @@ class TestLatencyAndDelaysPerformance(unittest.IsolatedAsyncioTestCase):
     async def test_instant_quarantine_hold_zero(self):
         """When QUARANTINE_SECONDS is 0, messages are immediately due upon arrival."""
         import main
+        from pipeline.ingest import _process_supplier_message
         orig_q = main.QUARANTINE_SECONDS
         try:
             main.QUARANTINE_SECONDS = 0
@@ -34,7 +35,7 @@ class TestLatencyAndDelaysPerformance(unittest.IsolatedAsyncioTestCase):
 
             # Ensure wake event starts clear
             main.get_wake_held_worker().clear()
-            await main._process_supplier_message(fake_user, fake_bot, {"id": sid, "channel_username": "fast_src", "channel_id": -100888}, msg)
+            await _process_supplier_message(fake_user, fake_bot, {"id": sid, "channel_username": "fast_src", "channel_id": -100888}, msg)
 
             # 1. Wake event is fired immediately
             self.assertTrue(main.get_wake_held_worker().is_set())
@@ -87,10 +88,11 @@ class TestLatencyAndDelaysPerformance(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sup2["id"], sid)
 
         # Non-supplier chat is negative cached
+        from pipeline.ingest import _supplier_neg_cache
         non_event = _types.SimpleNamespace(chat_id=-100123456, chat=_types.SimpleNamespace(username=None))
         res = await main.resolve_supplier_for_event(non_event)
         self.assertIsNone(res)
-        self.assertIn(-100123456, main._supplier_neg_cache)
+        self.assertIn(-100123456, _supplier_neg_cache)
 
     def test_forward_accounts_db_operations(self):
         """Forward accounts repository supports add, list, get, and delete."""
@@ -109,7 +111,7 @@ class TestLatencyAndDelaysPerformance(unittest.IsolatedAsyncioTestCase):
         self.assertIn("session_alpha", sessions)
         self.assertIn("session_beta", sessions)
 
-        by_s = db.get_forward_account_by_session("session_alpha", db_path=self._test_db)
+        by_s = next((a for a in all_accts if a["session_name"] == "session_alpha"), None)
         self.assertIsNotNone(by_s)
         self.assertEqual(by_s["username"], "alpha_user")
 
@@ -318,7 +320,7 @@ class TestLatencyAndDelaysPerformance(unittest.IsolatedAsyncioTestCase):
             )
             self.assertTrue(ok)
             self.assertEqual(code_hash, "fake_hash_123")
-            in_fl = fwd_mgr.get_in_flight_login(admin_id)
+            in_fl = fwd_mgr._in_flight_logins.get(admin_id)
             self.assertIsNotNone(in_fl)
 
             # Test Submit Code (with spaces and dashes from user)

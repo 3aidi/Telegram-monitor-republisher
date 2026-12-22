@@ -81,7 +81,7 @@ async def _recover_stale_publish_claims(client: TelegramClient) -> None:
                 content_lines=content_lines,
                 platform=row.get("platform_name"),
                 contact_username=m.CONTACT_USERNAME,
-                header_emoji=await m.header_emoji_for_listing(listing_id),
+                header_emoji=await db.header_emoji_for_listing(listing_id),
                 post_number=row.get("post_number"),
                 source_text=row.get("raw_text"),
             )
@@ -458,7 +458,7 @@ async def approved_listings_worker(
                     content_lines=content_lines,
                     platform=listing.get("platform_name"),
                     contact_username=m.CONTACT_USERNAME,
-                    header_emoji=await m.header_emoji_for_listing(listing_id),
+                    header_emoji=await db.header_emoji_for_listing(listing_id),
                     post_number=post_number,
                     source_text=listing.get("raw_text"),
                 )
