@@ -916,13 +916,15 @@ class TestDestinationsForwarding(unittest.TestCase):
 
     def test_destinations_reply_keyboard_button_exact_text(self):
         """Destinations is an inline Home button labelled exactly
-        '📥 Destinations'; the reply keyboard is a single Home button."""
+        '📥 Destinations'; the reply keyboard is Home | Pending | Published."""
         import admin_bot as admin_mod
 
         with mock.patch("storage.db.is_paused", return_value=False), \
              mock.patch("storage.db.is_buyer_asleep", return_value=False):
             labels = [b.button.text for row in admin_mod._home_keyboard() for b in row]
-        self.assertEqual(labels, ["🏠 Home"])
+        self.assertEqual(labels[0], "🏠 Home")
+        self.assertTrue(labels[1].startswith("⏳ Pending"))
+        self.assertEqual(labels[2], "✅ Published")
         inline = [b.text for row in admin_mod._home_inline_keyboard() for b in row]
         self.assertIn("📥 Destinations", inline)
 
