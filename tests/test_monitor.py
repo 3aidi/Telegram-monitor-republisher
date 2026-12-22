@@ -2076,22 +2076,39 @@ class TestMonitorSystem(unittest.TestCase):
                          "No sources configured yet.")
 
     def test_destinations_buttons_pagination(self):
-        """20 destinations → 15/5 across pages with dest:page:N nav."""
+        """20 destinations → 6/6/6/2 across pages with dest:page:N nav.
+
+        Page size matches Sources/Skipped (6); at the old 15 this screen
+        ran to ~19 buttons.
+        """
         import admin_bot
 
+        self.assertEqual(admin_bot._DEST_PAGE_SIZE, admin_bot._PAGE_SIZE)
         dests = [
             {"id": i, "title": f"Group {i}", "chat_id": -100000000 - i, "active": True}
             for i in range(1, 21)
         ]
         b0 = admin_bot._destinations_buttons(dests, 0)
-        self.assertEqual(len(b0), 18, "15 destinations + Next row + Add + Home")
-        self.assertEqual([x.text for x in b0[15]], ["Next ➡"])
-        self.assertEqual([x.data.decode() for x in b0[15]], ["dest:page:1"])
-        self.assertEqual(b0[16][0].data.decode(), "destadd")
+        self.assertEqual(len(b0), 9, "6 destinations + Next row + Add + Home")
+        self.assertEqual(b0[0][0].data.decode(), "dest:1")
+        self.assertEqual(b0[5][0].data.decode(), "dest:6")
+        self.assertEqual([x.text for x in b0[6]], ["Next ➡"])
+        self.assertEqual([x.data.decode() for x in b0[6]], ["dest:page:1"])
+        self.assertEqual(b0[7][0].data.decode(), "destadd")
+        self.assertIn("Page 1 of 4", admin_bot._destinations_menu_text(dests, 0))
 
         b1 = admin_bot._destinations_buttons(dests, 1)
-        self.assertEqual(len(b1), 8, "5 destinations + Prev row + Add + Home")
-        self.assertEqual([x.text for x in b1[5]], ["⬅ Prev"])
+        self.assertEqual(len(b1), 9, "6 destinations + Prev/Next row + Add + Home")
+        self.assertEqual(b1[0][0].data.decode(), "dest:7")
+        self.assertEqual([x.text for x in b1[6]], ["⬅ Prev", "Next ➡"])
+        self.assertEqual([x.data.decode() for x in b1[6]],
+                         ["dest:page:0", "dest:page:2"])
+
+        b3 = admin_bot._destinations_buttons(dests, 3)
+        self.assertEqual(len(b3), 5, "2 destinations + Prev row + Add + Home")
+        self.assertEqual(b3[0][0].data.decode(), "dest:19")
+        self.assertEqual([x.text for x in b3[2]], ["⬅ Prev"])
+        self.assertEqual([x.data.decode() for x in b3[2]], ["dest:page:2"])
 
         small = admin_bot._destinations_buttons(dests[:5], 0)
         self.assertEqual(len(small), 7, "5 rows + Add row + Home row")

@@ -359,7 +359,9 @@ _last_deleted_header: Optional[dict] = None
 
 
 _PAGE_SIZE = 6
-_DEST_PAGE_SIZE = 15
+# Destinations match Sources/Skipped at 6/page: at 15 the list ran to
+# ~19 buttons/screen, the last crowded list left in the admin bot.
+_DEST_PAGE_SIZE = 6
 
 
 
