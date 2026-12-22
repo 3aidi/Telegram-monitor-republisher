@@ -370,69 +370,81 @@ from core.runtime import (  # noqa: F401  (re-exported for handlers)
     format_destination_health_report,
     leave_destination_chat,
 )
-from admin.notifications import (  # noqa: F401  (re-exported; implementation in admin/notifications.py)
-    send_approval_prompt,
-    send_review_notification,
-    send_edit_rejected_alert,
-    send_published_alert,
-    _build_preview_text,
-    send_skipped_alert,
-    skip_digest_worker,
-    _listing_with_draft,
-    _edit_prompt,
-)
-from admin.ui import (  # noqa: F401  (re-exported; implementation in admin/ui.py)
-    _custom_emoji_spans,
-    _non_emoji_residue,
-    _headers_menu_payload,
-    _headers_buttons,
-    _home_keyboard,
-    _source_url,
-    _destination_url,
-    _channel_view_buttons,
-    _message_delete_send,
-    _listing_action_buttons,
-    _esc_md,
-    _pretty_source,
-    _channel_id_from_fwd,
-)
-from admin.suppliers_ui import (  # noqa: F401  (re-exported; implementation in admin/suppliers_ui.py)
-    _supplier_ref_from_text,
-    _source_status_icon,
-    _entity_display,
-    _edit_supplier_menu,
-    _run_add_supplier_flow,
-)
-from admin.destinations_ui import (  # noqa: F401  (re-exported; implementation in admin/destinations_ui.py)
-    _page_window,
-    _nav_row,
-    _page_footer,
-    _sources_menu_text,
-    _sources_buttons,
-    _destination_label,
-    _destination_markup,
-    _destinations_menu_text,
-    _destinations_buttons,
-    _edit_destination_menu,
-    _forwarders_menu_payload,
-    _run_add_destination_flow,
-    _run_set_main_channel_flow,
-    _home_button_row,
-    _home_text,
-    _home_inline_keyboard,
-    _help_text,
-    _status_report_text,
-)
-from admin.review import (  # noqa: F401  (re-exported; implementation in admin/review.py)
-    _relative_time,
-    _skipped_digest,
-    _published_digest,
-    _advance_review,
-    _send_pending_page,
-    _post_card,
-    _execute_sold,
-    _activate_authenticated_forwarder,
-)
+# Lazy re-exports (PEP 562): the split modules import this hub for shared
+# state/config, so importing them here at top level would be circular and
+# crash when a submodule is imported first. Names resolve on first access.
+_LAZY_REEXPORTS = {
+    "send_approval_prompt": ("admin.notifications", "send_approval_prompt"),
+    "send_review_notification": ("admin.notifications", "send_review_notification"),
+    "send_edit_rejected_alert": ("admin.notifications", "send_edit_rejected_alert"),
+    "send_published_alert": ("admin.notifications", "send_published_alert"),
+    "_build_preview_text": ("admin.notifications", "_build_preview_text"),
+    "send_skipped_alert": ("admin.notifications", "send_skipped_alert"),
+    "skip_digest_worker": ("admin.notifications", "skip_digest_worker"),
+    "_listing_with_draft": ("admin.notifications", "_listing_with_draft"),
+    "_edit_prompt": ("admin.notifications", "_edit_prompt"),
+    "_custom_emoji_spans": ("admin.ui", "_custom_emoji_spans"),
+    "_non_emoji_residue": ("admin.ui", "_non_emoji_residue"),
+    "_headers_menu_payload": ("admin.ui", "_headers_menu_payload"),
+    "_headers_buttons": ("admin.ui", "_headers_buttons"),
+    "_home_keyboard": ("admin.ui", "_home_keyboard"),
+    "_source_url": ("admin.ui", "_source_url"),
+    "_destination_url": ("admin.ui", "_destination_url"),
+    "_channel_view_buttons": ("admin.ui", "_channel_view_buttons"),
+    "_message_delete_send": ("admin.ui", "_message_delete_send"),
+    "_listing_action_buttons": ("admin.ui", "_listing_action_buttons"),
+    "_esc_md": ("admin.ui", "_esc_md"),
+    "_pretty_source": ("admin.ui", "_pretty_source"),
+    "_channel_id_from_fwd": ("admin.ui", "_channel_id_from_fwd"),
+    "_supplier_ref_from_text": ("admin.suppliers_ui", "_supplier_ref_from_text"),
+    "_source_status_icon": ("admin.suppliers_ui", "_source_status_icon"),
+    "_entity_display": ("admin.suppliers_ui", "_entity_display"),
+    "_edit_supplier_menu": ("admin.suppliers_ui", "_edit_supplier_menu"),
+    "_run_add_supplier_flow": ("admin.suppliers_ui", "_run_add_supplier_flow"),
+    "_page_window": ("admin.destinations_ui", "_page_window"),
+    "_nav_row": ("admin.destinations_ui", "_nav_row"),
+    "_page_footer": ("admin.destinations_ui", "_page_footer"),
+    "_sources_menu_text": ("admin.destinations_ui", "_sources_menu_text"),
+    "_sources_buttons": ("admin.destinations_ui", "_sources_buttons"),
+    "_destination_label": ("admin.destinations_ui", "_destination_label"),
+    "_destination_markup": ("admin.destinations_ui", "_destination_markup"),
+    "_destinations_menu_text": ("admin.destinations_ui", "_destinations_menu_text"),
+    "_destinations_buttons": ("admin.destinations_ui", "_destinations_buttons"),
+    "_edit_destination_menu": ("admin.destinations_ui", "_edit_destination_menu"),
+    "_forwarders_menu_payload": ("admin.destinations_ui", "_forwarders_menu_payload"),
+    "_run_add_destination_flow": ("admin.destinations_ui", "_run_add_destination_flow"),
+    "_run_set_main_channel_flow": ("admin.destinations_ui", "_run_set_main_channel_flow"),
+    "_home_button_row": ("admin.destinations_ui", "_home_button_row"),
+    "_home_text": ("admin.destinations_ui", "_home_text"),
+    "_home_inline_keyboard": ("admin.destinations_ui", "_home_inline_keyboard"),
+    "_help_text": ("admin.destinations_ui", "_help_text"),
+    "_status_report_text": ("admin.destinations_ui", "_status_report_text"),
+    "_relative_time": ("admin.review", "_relative_time"),
+    "_skipped_digest": ("admin.review", "_skipped_digest"),
+    "_published_digest": ("admin.review", "_published_digest"),
+    "_advance_review": ("admin.review", "_advance_review"),
+    "_send_pending_page": ("admin.review", "_send_pending_page"),
+    "_post_card": ("admin.review", "_post_card"),
+    "_execute_sold": ("admin.review", "_execute_sold"),
+    "_activate_authenticated_forwarder": ("admin.review", "_activate_authenticated_forwarder"),
+}
+
+
+def __getattr__(name):
+    try:
+        module_name, attr = _LAZY_REEXPORTS[name]
+    except KeyError:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}") from None
+    import importlib
+
+    value = getattr(importlib.import_module(module_name), attr)
+    globals()[name] = value
+    return value
+
+
+def __dir__():
+    return sorted(set(globals()) | set(_LAZY_REEXPORTS))
+
 
 def setup_admin_handlers(bot: TelegramClient) -> None:
     """Register command and callback handlers for the admin bot."""
@@ -447,8 +459,11 @@ def setup_admin_handlers(bot: TelegramClient) -> None:
                 ADMIN_USER_ID,
             )
             now = time.monotonic()
-            last = _unauth_reply_ts.get(event.sender_id, 0.0)
-            if now - last >= 60.0:
+            # Missing entry = never replied; do not default to 0.0, or a
+            # process started <60s after boot (monotonic < 60) would
+            # suppress the very first ACCESS_DENIED reply.
+            last = _unauth_reply_ts.get(event.sender_id)
+            if last is None or now - last >= 60.0:
                 if len(_unauth_reply_ts) > 500:
                     _unauth_reply_ts.clear()
                 _unauth_reply_ts[event.sender_id] = now
@@ -464,6 +479,8 @@ def setup_admin_handlers(bot: TelegramClient) -> None:
 
     @bot.on(events.CallbackQuery)
     async def handle_callback(event):
+        from admin.destinations_ui import _help_text
+        from admin.ui import _home_keyboard, _message_delete_send
         logger.info(
             "CallbackQuery received: sender=%s data=%r",
             event.sender_id,
@@ -512,6 +529,7 @@ async def create_admin_bot_client() -> TelegramClient:
     `python admin_bot.py` standalone entry point was removed: without a user
     client its approve taps could only queue listings, never publish them.
     """
+    from admin.notifications import skip_digest_worker
     enforce_process_umask()
     db.init_db()
     if not BOT_TOKEN:

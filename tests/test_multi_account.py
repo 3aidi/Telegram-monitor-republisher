@@ -674,11 +674,14 @@ class TestJoinedDestinationGroupMultiAccount(unittest.TestCase):
                 # S5: Unauthorized message triggers at most 1 reply (StopPropagation + rate limit) and hides @elaidi
                 fake_bot = _P5FakeBot()
                 admin_bot.setup_admin_handlers(fake_bot)
-                ev_unauth = await _dispatch_wizard(fake_bot, "hello", sender_id=888999)
-                self.assertEqual(len(ev_unauth.replies), 1)
-                self.assertNotIn("elaidi", ev_unauth.replies[0]["text"].lower())
-                ev_unauth_2 = await _dispatch_wizard(fake_bot, "spam2", sender_id=888999)
-                self.assertEqual(len(ev_unauth_2.replies), 0)
+                # Simulate a fresh runner: monotonic() < 60 must not suppress
+                # the first ACCESS_DENIED reply (regression: CI runs #112/#113).
+                with mock.patch("time.monotonic", return_value=5.0):
+                    ev_unauth = await _dispatch_wizard(fake_bot, "hello", sender_id=888999)
+                    self.assertEqual(len(ev_unauth.replies), 1)
+                    self.assertNotIn("elaidi", ev_unauth.replies[0]["text"].lower())
+                    ev_unauth_2 = await _dispatch_wizard(fake_bot, "spam2", sender_id=888999)
+                    self.assertEqual(len(ev_unauth_2.replies), 0)
 
                 # S3: 2FA password message is deleted immediately
                 admin_bot._wizard_state[777001] = {"step": "add_fwd_password"}
