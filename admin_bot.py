@@ -22,15 +22,16 @@ import parser
 import publish_guard
 import texts
 from core.config import enforce_process_umask, secure_file_permissions
+from core.config import get_float_env, get_int_env
 
 load_dotenv()
 
 logger = logging.getLogger("admin_bot")
 
-API_ID = int(os.environ.get("API_ID", "0") or 0)
+API_ID = get_int_env("API_ID", 0)
 API_HASH = os.environ.get("API_HASH", "")
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
-ADMIN_USER_ID = int(os.environ.get("ADMIN_USER_ID", "0") or 0)
+ADMIN_USER_ID = get_int_env("ADMIN_USER_ID", 0)
 DEST_CHANNEL = db.get_dest_channel() or os.environ.get("DEST_CHANNEL", "")
 CONTACT_USERNAME = os.environ.get("CONTACT_USERNAME", "")
 
@@ -162,7 +163,7 @@ EDITABLE_LISTING_STATUSES = ("pending_approval", "pending_review")
 # imported) because admin_bot is a separate entry point that reads its config
 # from the environment directly; the two MUST agree or an approve could apply a
 # different duplicate window than the pipeline that queued the listing.
-DEDUP_HOURS = int(os.environ.get("DEDUP_HOURS", "8") or 8)
+DEDUP_HOURS = get_int_env("DEDUP_HOURS", 8)
 
 # Skip digest: at most once per 10-minute window, only when there are NEW
 # skipped messages since the last digest marker (SKIP-1). Each newly-skipped
@@ -217,9 +218,7 @@ _review_session_done: int = 0
 # publish_guard). Capped so a large flood can never hang the
 # admin bot's event loop indefinitely — on exhaustion the action fails through
 # into its existing error path (e.g. re-queue for the worker).
-APPROVE_FLOODWAIT_BUDGET_SECONDS = float(
-    os.environ.get("APPROVE_FLOODWAIT_BUDGET_SECONDS", "120") or 120
-)
+APPROVE_FLOODWAIT_BUDGET_SECONDS = get_float_env("APPROVE_FLOODWAIT_BUDGET_SECONDS", 120)
 
 
 def listing_is_editable(status: str) -> bool:

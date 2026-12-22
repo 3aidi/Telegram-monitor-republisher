@@ -44,6 +44,17 @@ def get_int_env(key: str, default: int = 0) -> int:
         return default
 
 
+def get_float_env(key: str, default: float = 0.0) -> float:
+    """Retrieve a float environment variable with fallback on bad values."""
+    raw = os.environ.get(key)
+    if not raw:
+        return default
+    try:
+        return float(raw)
+    except (ValueError, TypeError):
+        return default
+
+
 def get_bool_env(key: str, default: bool = False) -> bool:
     """Retrieve a boolean environment variable ('1', 'true', 'yes')."""
     raw = os.environ.get(key)

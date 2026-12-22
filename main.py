@@ -45,13 +45,30 @@ import parser
 import publish_guard
 import texts
 from pipeline import rules
+from core.config import get_float_env, get_int_env
 
 logger = logging.getLogger("monitor")
+
+_background_tasks: set = set()
+
+
+def _spawn_background(coro):
+    """Create a tracked background task; failures are logged, not lost."""
+    task = asyncio.create_task(coro)
+    _background_tasks.add(task)
+
+    def _done(t):
+        _background_tasks.discard(t)
+        if not t.cancelled() and t.exception() is not None:
+            logger.exception("Background task failed", exc_info=t.exception())
+
+    task.add_done_callback(_done)
+    return task
 
 # ---------------------------------------------------------------------------
 # Configuration from .env
 # ---------------------------------------------------------------------------
-API_ID = int(os.environ.get("API_ID", "0") or 0)
+API_ID = get_int_env("API_ID", 0)
 API_HASH = os.environ.get("API_HASH", "")
 DEST_CHANNEL = db.get_dest_channel() or os.environ.get("DEST_CHANNEL", "")
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
@@ -75,17 +92,15 @@ def set_dest_channel(channel: str, update_db: bool = True) -> str:
     DEST_CHANNEL = clean
     return clean
 
-ADMIN_USER_ID = int(os.environ.get("ADMIN_USER_ID", "0") or 0)
+ADMIN_USER_ID = get_int_env("ADMIN_USER_ID", 0)
 CONTACT_USERNAME = os.environ.get("CONTACT_USERNAME", "")
-PUBLISH_INTERVAL = float(os.environ.get("PUBLISH_INTERVAL", "1.5"))
-PUBLISH_MAX_RETRIES = int(os.environ.get("PUBLISH_MAX_RETRIES", "4"))
+PUBLISH_INTERVAL = get_float_env("PUBLISH_INTERVAL", 1.5)
+PUBLISH_MAX_RETRIES = get_int_env("PUBLISH_MAX_RETRIES", 4)
 # F3: once a listing is claimed ('publishing'), how long before a crashed/stuck
 # claim is considered abandoned. The approved-listings worker then verifies the
 # destination channel and either records the (actually-landed) message or
 # releases the claim for a clean retry.
-PUBLISH_CLAIM_GRACE_SECONDS = int(
-    os.environ.get("PUBLISH_CLAIM_GRACE_SECONDS", "300") or 300
-)
+PUBLISH_CLAIM_GRACE_SECONDS = get_int_env("PUBLISH_CLAIM_GRACE_SECONDS", 300)
 GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "")
 # Free-tier reliability toggles: the chatter pre-filter saves AI quota, and the
 # deterministic fallback keeps real listings publishing when every AI path is down.
@@ -97,15 +112,15 @@ BLOCKED_PLATFORM_CATEGORIES = [
     for c in os.environ.get("BLOCKED_PLATFORM_CATEGORIES", "").split(",")
     if c.strip()
 ]
-AI_CACHE_TTL_HOURS = float(os.environ.get("AI_CACHE_TTL_HOURS", "48") or 48)
+AI_CACHE_TTL_HOURS = get_float_env("AI_CACHE_TTL_HOURS", 48)
 # How long identical content stays blocked as a duplicate: a re-post of the
 # same listing within DEDUP_HOURS is skipped (content fingerprint + price).
-DEDUP_HOURS = int(os.environ.get("DEDUP_HOURS", "8") or 8)
+DEDUP_HOURS = get_int_env("DEDUP_HOURS", 8)
 # RETENTION: rolling window. Every listing (published, skipped, pending review,
 # rejected, ...), skip entry, audit row, forward record and AI cache row older
 # than this is deleted, so the DB and every admin list only hold the last N
 # hours. Default is 24h, must be >= DEDUP_HOURS + 2.
-_raw_retention = float(os.environ.get("RETENTION_HOURS", "24") or 24)
+_raw_retention = get_float_env("RETENTION_HOURS", 24)
 if _raw_retention < float(DEDUP_HOURS) + 2:
     logger.warning(
         "RETENTION_HOURS (%.1f) must be >= DEDUP_HOURS (%d) + 2; raising to %.1f",
@@ -118,21 +133,21 @@ else:
     RETENTION_HOURS = _raw_retention
 
 RETENTION_SWEEP_MINUTES = max(
-    1.0, float(os.environ.get("RETENTION_SWEEP_MINUTES", "10") or 10)
+    1.0, get_float_env("RETENTION_SWEEP_MINUTES", 10)
 )
 # PENDING-MAX-AGE: Maximum lifetime for pending approval/review listings (4 hours default).
-PENDING_MAX_AGE_HOURS = float(os.environ.get("PENDING_MAX_AGE_HOURS", "4") or 4)
+PENDING_MAX_AGE_HOURS = get_float_env("PENDING_MAX_AGE_HOURS", 4)
 # REJECT-MEM: how long an admin REJECTION keeps blocking the same content.
 # Rejecting a post used to erase it from dedup memory entirely, so the very next
 # identical copy (the "two buyers, same minute, both published" case) walked
 # straight through. Rejections are a deliberate admin decision, so they block
 # like a publish does — just for a shorter, separate window.
-REJECT_MEMORY_MINUTES = int(os.environ.get("REJECT_MEMORY_MINUTES", "180") or 180)
+REJECT_MEMORY_MINUTES = get_int_env("REJECT_MEMORY_MINUTES", 180)
 # QUARANTINE: nothing is decided on arrival. A listing is inserted as 'held' and
 # the held-listings worker evaluates it. In fast mode (QUARANTINE_SECONDS=0, default),
 # the listing is immediately due upon arrival (<1ms) and processed in real time.
 # Setting QUARANTINE_SECONDS > 0 restores the hold buffer (e.g. 100s for burst dedup).
-QUARANTINE_SECONDS = int(os.environ.get("QUARANTINE_SECONDS", "0") or 0)
+QUARANTINE_SECONDS = get_int_env("QUARANTINE_SECONDS", 0)
 # Stand-in text stored for a media-only post (no caption). It is a marker, not
 # content: the held-listings worker re-detects media-only posts by this prefix
 # long after the original Telegram event is gone, so it must stay in one place.
@@ -141,27 +156,21 @@ MEDIA_ONLY_MARKER = "[📷 Media-only post — no text caption]"
 # listings older than a few minutes, so restart recovery never becomes an
 # unbounded AI batch and never races messages the live pipeline is still
 # holding in-flight. AI results are cached per fingerprint anyway (ai_cache).
-REPHRASE_SWEEP_LIMIT = int(os.environ.get("REPHRASE_SWEEP_LIMIT", "50") or 50)
-REPHRASE_SWEEP_MIN_AGE_SECONDS = int(
-    os.environ.get("REPHRASE_SWEEP_MIN_AGE_SECONDS", "120") or 120
-)
+REPHRASE_SWEEP_LIMIT = get_int_env("REPHRASE_SWEEP_LIMIT", 50)
+REPHRASE_SWEEP_MIN_AGE_SECONDS = get_int_env("REPHRASE_SWEEP_MIN_AGE_SECONDS", 120)
 # Destination forwarding (DEST-1): the worker runs independently of the publish
 # path so a slow/flooded destination never slows main-channel publishing. The
 # flood budget bounds how long ONE destination may sleep before the worker
 # defers it (marked transient-failed with backoff) and moves on to the rest.
-FORWARD_FLOODWAIT_BUDGET_SECONDS = float(
-    os.environ.get("FORWARD_FLOODWAIT_BUDGET_SECONDS", "60") or 60
-)
+FORWARD_FLOODWAIT_BUDGET_SECONDS = get_float_env("FORWARD_FLOODWAIT_BUDGET_SECONDS", 60)
 # DEST-2: ceiling on a throttle deferral. A FloodWait can ask for hours; the row
 # simply waits for the account to cool down, and is never charged a retry for it.
-FORWARD_FLOODWAIT_MAX_DEFERRAL_SECONDS = int(
-    os.environ.get("FORWARD_FLOODWAIT_MAX_DEFERRAL_SECONDS", "3600") or 3600
-)
-FORWARD_WORKER_INTERVAL = float(os.environ.get("FORWARD_WORKER_INTERVAL", "0.5") or 0.5)
+FORWARD_FLOODWAIT_MAX_DEFERRAL_SECONDS = get_int_env("FORWARD_FLOODWAIT_MAX_DEFERRAL_SECONDS", 3600)
+FORWARD_WORKER_INTERVAL = get_float_env("FORWARD_WORKER_INTERVAL", 0.5)
 # Pause between each destination forward within one drain pass. Keeps a single
 # listing from burst-forwarding to every destination back-to-back, which is what
 # triggers Telegram flood-limits / spam restrictions on the acting account.
-FORWARD_PACING_SECONDS = float(os.environ.get("FORWARD_PACING_SECONDS", "1.0") or 1.0)
+FORWARD_PACING_SECONDS = get_float_env("FORWARD_PACING_SECONDS", 1.0)
 # Optional dedicated forward-only account (DEST-ROUTE): a second Telethon session
 # that forwards messages to destinations. By default, when active, it forwards to
 # ALL active destinations so newly joined groups are handled automatically without
@@ -490,7 +499,7 @@ MANUAL_MODE = "--manual" in sys.argv
 # recovery, per docs/ONBOARDING.md). Off unless BACKFILL_ON_START=1.
 BACKFILL_ON_START = os.environ.get("BACKFILL_ON_START", "") == "1"
 try:
-    BACKFILL_MAX_PER_SUPPLIER = int(os.environ.get("BACKFILL_MAX_PER_SUPPLIER", "200") or 200)
+    BACKFILL_MAX_PER_SUPPLIER = get_int_env("BACKFILL_MAX_PER_SUPPLIER", 200)
 except (TypeError, ValueError):
     BACKFILL_MAX_PER_SUPPLIER = 200
 
@@ -3182,8 +3191,8 @@ async def retention_worker(stop_event: asyncio.Event) -> None:
 
 async def backup_worker(stop_event: asyncio.Event) -> None:
     """Perform periodic zero-downtime online database backups using sqlite3.Connection.backup."""
-    backup_interval = float(os.environ.get("BACKUP_INTERVAL_HOURS", "24") or 24)
-    backup_retention = int(os.environ.get("BACKUP_RETENTION_DAYS", "7") or 7)
+    backup_interval = get_float_env("BACKUP_INTERVAL_HOURS", 24)
+    backup_retention = get_int_env("BACKUP_RETENTION_DAYS", 7)
     logger.info(
         "Automated backup enabled: snapshot every %.1fh (keeping %d days).",
         backup_interval,
@@ -3571,7 +3580,7 @@ async def main() -> None:
                 logger.warning("Forward client session %s is not authorized; skipping.", s_name)
                 await fc.disconnect()
                 return None
-            asyncio.create_task(_prewarm_dialogs_cache(fc, 200, f"forward-client {s_name}"))
+            _spawn_background(_prewarm_dialogs_cache(fc, 200, f"forward-client {s_name}"))
             attach_forward_client_listeners(fc, bot_client)
             logger.info("Forward-dedicated client connected (%s); added to cascading pool.", s_name)
             return fc
@@ -3642,7 +3651,7 @@ async def main() -> None:
         )
 
         # In background, lazily refresh display names and validate all suppliers
-        asyncio.create_task(resolve_supplier_entities(user_client, only_unresolved=False))
+        _spawn_background(resolve_supplier_entities(user_client, only_unresolved=False))
 
         try:
             dedupe_result = await asyncio.get_running_loop().run_in_executor(

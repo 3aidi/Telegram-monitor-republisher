@@ -2,6 +2,7 @@
 
 import os
 import sqlite3
+from core.config import get_int_env
 from datetime import datetime, timezone, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -451,7 +452,7 @@ def delete_ai_cache(fingerprint: str, db_path: Optional[str] = None) -> bool:
 # Listings in active/inflight/review states ('publishing', 'held', 'received',
 # 'pending_approval', 'pending_review', 'approved', 'claimed') are NEVER deleted.
 # ---------------------------------------------------------------------------
-AUDIT_RETENTION_DAYS = int(os.environ.get("AUDIT_RETENTION_DAYS", "30") or 30)
+AUDIT_RETENTION_DAYS = get_int_env("AUDIT_RETENTION_DAYS", 30)
 
 _RETENTION_INFLIGHT_LISTING_STATUSES = (
     "publishing",

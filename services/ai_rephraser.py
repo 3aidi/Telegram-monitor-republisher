@@ -17,6 +17,7 @@ import types
 from typing import Any, Optional
 
 import db
+from core.config import get_float_env, get_int_env
 import parser
 
 try:
@@ -59,7 +60,7 @@ def _reload_env_config() -> None:
     global _openrouter_cooldown_seconds, _ai_cache_ttl_hours
 
     _model_name = os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b").strip() or "openai/gpt-oss-120b"
-    raw_temp = float(os.environ.get("GROQ_TEMPERATURE", "0.1") or 0.1)
+    raw_temp = get_float_env("GROQ_TEMPERATURE", 0.1)
     if raw_temp > 0.3:
         logger.warning("GROQ_TEMPERATURE (%.2f) exceeds allowed maximum 0.3; clamping to 0.3", raw_temp)
         _temperature = 0.3
@@ -69,20 +70,18 @@ def _reload_env_config() -> None:
         _temperature = raw_temp
     GROQ_TEMPERATURE = _temperature
 
-    _max_tokens = int(os.environ.get("GROQ_MAX_TOKENS", "1024") or 1024)
-    _timeout = float(os.environ.get("GROQ_TIMEOUT", "15") or 15)
-    _max_retries = int(os.environ.get("GROQ_MAX_RETRIES", "3") or 3)
-    _max_concurrency = max(1, int(os.environ.get("GROQ_MAX_CONCURRENCY", "2") or 2))
+    _max_tokens = get_int_env("GROQ_MAX_TOKENS", 1024)
+    _timeout = get_float_env("GROQ_TIMEOUT", 15)
+    _max_retries = get_int_env("GROQ_MAX_RETRIES", 3)
+    _max_concurrency = max(1, get_int_env("GROQ_MAX_CONCURRENCY", 2))
     _openrouter_api_key = (os.environ.get("OPENROUTER_API_KEY", "") or "").strip() or None
     _openrouter_model = (
         os.environ.get("OPENROUTER_MODEL", "nvidia/nemotron-3-super-120b-a12b:free").strip()
         or "nvidia/nemotron-3-super-120b-a12b:free"
     )
-    _openrouter_timeout = float(os.environ.get("OPENROUTER_TIMEOUT", "15") or 15)
-    _openrouter_cooldown_seconds = float(
-        os.environ.get("OPENROUTER_COOLDOWN_SECONDS", "60") or 60
-    )
-    _ai_cache_ttl_hours = float(os.environ.get("AI_CACHE_TTL_HOURS", "48") or 48)
+    _openrouter_timeout = get_float_env("OPENROUTER_TIMEOUT", 15)
+    _openrouter_cooldown_seconds = get_float_env("OPENROUTER_COOLDOWN_SECONDS", 60)
+    _ai_cache_ttl_hours = get_float_env("AI_CACHE_TTL_HOURS", 48)
 
 
 _reload_env_config()
