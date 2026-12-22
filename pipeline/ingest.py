@@ -634,7 +634,12 @@ async def _process_supplier_message(
     # twin arriving right after this insert must be able to match this row while
     # it is still in-flight (status 'held').
     source_price, _ = parser.extract_price(raw_text)
-    fingerprint = db.make_listing_fingerprint(raw_text, price=source_price)
+    # Media-only posts share one marker text; fingerprint per source
+    # message so unrelated image posts are not duplicates of each other.
+    fingerprint = db.make_listing_fingerprint(
+        f"media-only:{supplier_id}:{source_msg_id}" if media_only else raw_text,
+        price=source_price,
+    )
 
     # QUARANTINE: In fast mode (QUARANTINE_SECONDS=0, default), hold_until is
     # set to now so the listing is immediately due upon arrival and the held worker

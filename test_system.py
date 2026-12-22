@@ -20,6 +20,7 @@ from tests.test_single_instance import TestSingleInstanceGuard  # noqa: F401
 from tests.test_ecosystem import TestEcosystemQuickWins  # noqa: F401
 from tests.test_admin_ux import TestAdminUxReorg, TestUiRedesign  # noqa: F401
 from tests.test_gemini_fallback import TestGeminiFallback  # noqa: F401
+from tests.test_deep_audit import TestDeepAuditAi, TestDeepAuditDb  # noqa: F401
 
 if __name__ == "__main__":
     import unittest

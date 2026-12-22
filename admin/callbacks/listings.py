@@ -40,14 +40,18 @@ async def handle(bot, event, data_str):
         )
         published_msg_id = listing["published_message_id"]
         dest_peer = ab.db.to_peer_reference(ab.DEST_CHANNEL)
+        if not (ab.user_client_ref and ab.user_client_ref.is_connected()):
+            # Never claim success / drop the pending edit while the channel
+            # post itself cannot be edited.
+            await event.answer("User client disconnected — edit kept, try again later", alert=True)
+            return True
         try:
-            if ab.user_client_ref and ab.user_client_ref.is_connected():
-                try:
-                    await ab.user_client_ref.edit_message(
-                        dest_peer, published_msg_id, updated_text, formatting_entities=entities
-                    )
-                except MessageNotModifiedError:
-                    logger.info("Destination message %s already matches desired text", published_msg_id)
+            try:
+                await ab.user_client_ref.edit_message(
+                    dest_peer, published_msg_id, updated_text, formatting_entities=entities
+                )
+            except MessageNotModifiedError:
+                logger.info("Destination message %s already matches desired text", published_msg_id)
             await ab.db.run_async(ab.db.update_listing_raw_text, listing_id, pending_raw)
             await ab.db.run_async(ab.db.update_listing_content, listing_id, clean_text="\n".join(sanitized_lines))
             await ab.db.run_async(ab.db.delete_setting, f"pending_edit:{listing_id}")

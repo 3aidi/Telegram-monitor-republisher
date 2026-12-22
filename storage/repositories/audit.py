@@ -181,8 +181,8 @@ def reopen_skipped(
         now_iso = datetime.now(timezone.utc).isoformat()
         conn.execute(
             "UPDATE listings SET status = 'pending_approval', manual_override = 1, "
-            "duplicate_of = NULL, updated_at = ? WHERE id = ?",
-            (now_iso, listing["id"]),
+            "duplicate_of = NULL, created_at = ?, updated_at = ? WHERE id = ?",
+            (now_iso, now_iso, listing["id"]),
         )
         listing = dict(listing)
         listing["status"] = "pending_approval"

@@ -440,8 +440,6 @@ async def analyze_message(raw_text: str) -> Optional[dict]:
     Returns None if the AI is unavailable, the message is empty, or parsing fails.
     The caller MUST fall back to a non-AI path when None is returned.
     """
-    if not _client:
-        return None
 
     text = (raw_text or "").strip()
     if not text:
@@ -478,11 +476,14 @@ async def analyze_message(raw_text: str) -> Optional[dict]:
         # First attempt: strict JSON mode. Some messages make Groq's JSON validator
         # reject the model output, so on that specific failure we retry without the
         # response_format and rely on the tolerant _parse_analysis_json instead.
-        try:
-            response = await _create_completion(prompt, json_mode=True)
-        except BadRequestJSONError:
-            logger.info("JSON-mode validation failed; retrying analysis without strict JSON.")
-            response = await _create_completion(prompt, json_mode=False)
+        if _client:
+            try:
+                response = await _create_completion(prompt, json_mode=True)
+            except BadRequestJSONError:
+                logger.info("JSON-mode validation failed; retrying analysis without strict JSON.")
+                response = await _create_completion(prompt, json_mode=False)
+        else:
+            response = None  # Groq unavailable; fallbacks below still run
         content = ""
         if response and response.choices and response.choices[0].message:
             content = (response.choices[0].message.content or "").strip()
@@ -615,9 +616,19 @@ async def _fallback_completion(prompt: str):
                      ("openrouter", _create_openrouter_completion)):
         result = await fn(prompt)
         if result is not None:
-            _provider_stats[name][0] += 1
-            logger.info("AI served by %s. stats=%s", name, _provider_stats)
-            return result
+            # A schema-invalid answer from one fallback must not block the
+            # next provider.
+            content = ""
+            try:
+                content = (result.choices[0].message.content or "").strip()
+            except Exception:
+                content = ""
+            raw_obj = _find_json_object(content) if content else None
+            if raw_obj is not None and validate_ai_schema(raw_obj):
+                _provider_stats[name][0] += 1
+                logger.info("AI served by %s. stats=%s", name, _provider_stats)
+                return result
+            logger.warning("%s fallback schema violation; trying next provider", name)
         _provider_stats[name][1] += 1
     return None
 
@@ -691,7 +702,10 @@ async def _create_http_completion(name, url, api_key, model, timeout,
         logger.warning("%s fallback returned %s: %.200s",
                        name, resp.status_code, resp.text)
     else:
-        adapted = _adapt_openrouter_response(resp.json(), model)
+        try:
+            adapted = _adapt_openrouter_response(resp.json(), model)
+        except Exception:
+            adapted = None  # non-JSON 200: cooldown below, next provider tries
         if adapted is None:
             logger.warning("%s fallback returned a malformed response.", name)
     if adapted is None:
@@ -876,6 +890,10 @@ def _parse_analysis_json(text: str, strict: bool = False) -> Optional[dict]:
     platform = _as_str(data.get("platform"))
     if platform:
         platform = platform.lower().replace(" ", "_")[:60]
+        # A platform is a brand slug, never a contact: reject handles,
+        # links, or anything with punctuation that could render as one.
+        if not re.fullmatch(r"[a-z0-9][a-z0-9_]*", platform):
+            platform = None
 
     intent = _as_str(data.get("intent"), "neutral")
     if intent not in ("buy", "sell", "neutral"):

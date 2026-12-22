@@ -181,10 +181,15 @@ def send_to_manual_review(
     """
     now_iso = datetime.now(timezone.utc).isoformat()
     with db_session(db_path) as conn:
+        # Only skipped rows may be resurrected: a stale button on a
+        # published/sold/pending row must not move it back to the queue.
+        # created_at refreshes so a reopened old skip does not instantly
+        # expire again under the pending max-age sweep.
         conn.execute(
             "UPDATE listings SET status = 'pending_approval', manual_override = 1, "
-            "duplicate_of = NULL, updated_at = ? WHERE id = ?",
-            (now_iso, listing_id),
+            "duplicate_of = NULL, created_at = ?, updated_at = ? "
+            "WHERE id = ? AND status LIKE 'skipped%'",
+            (now_iso, now_iso, listing_id),
         )
 
 def update_listing_content(
@@ -560,7 +565,8 @@ def mark_duplicate_of(
     with db_session(db_path) as conn:
         conn.execute(
             "UPDATE listings SET status = 'skipped_duplicate', duplicate_of = ?, "
-            "updated_at = ? WHERE id = ?",
+            "updated_at = ? WHERE id = ? AND status IN "
+            "('held', 'received', 'claimed', 'pending_approval', 'pending_review')",
             (winner_id, now_iso, listing_id),
         )
 
@@ -713,6 +719,7 @@ def expire_stale_pending_listings(
             SET status = 'skipped_expired',
                 updated_at = ?
             WHERE id IN ({placeholders})
+              AND status IN ('pending_approval', 'pending_review', 'received', 'claimed')
             """,
             (now_iso, *ids),
         )
@@ -766,6 +773,7 @@ def skip_all_pending_listings(
             SET status = 'skipped_admin',
                 updated_at = ?
             WHERE id IN ({placeholders})
+              AND status IN ('pending_approval', 'pending_review')
             """,
             (now_iso, *ids),
         )

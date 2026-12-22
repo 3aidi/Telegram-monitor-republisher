@@ -2509,8 +2509,16 @@ class TestMonitorSystem(unittest.TestCase):
         old_client, old_key = ai_rephraser._client, ai_rephraser._api_key
         ai_rephraser._client = None
         ai_rephraser._api_key = None
+        old_fb = (ai_rephraser._gemini_api_key, ai_rephraser._openrouter_api_key,
+                  ai_rephraser._ai_cache_ttl_hours)
+        ai_rephraser._gemini_api_key = ""
+        ai_rephraser._openrouter_api_key = ""
+        ai_rephraser._ai_cache_ttl_hours = 0
         try:
             ai_rephraser.init_groq("")
+            ai_rephraser._gemini_api_key = ""
+            ai_rephraser._openrouter_api_key = ""
+            ai_rephraser._ai_cache_ttl_hours = 0
             import asyncio
             result = asyncio.run(ai_rephraser.analyze_message(
                 "KYC Ikualo + Tuyo ID Card + Proof Address Serious Seller! Spain PRICE 50$"
@@ -2518,6 +2526,8 @@ class TestMonitorSystem(unittest.TestCase):
             self.assertIsNone(result)
         finally:
             ai_rephraser._client, ai_rephraser._api_key = old_client, old_key
+            (ai_rephraser._gemini_api_key, ai_rephraser._openrouter_api_key,
+             ai_rephraser._ai_cache_ttl_hours) = old_fb
             if env_key is not None:
                 os.environ["GROQ_API_KEY"] = env_key
 

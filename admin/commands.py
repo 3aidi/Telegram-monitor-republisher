@@ -84,9 +84,17 @@ def register(bot, check_admin):
     async def handle_pause_toggle(event):
         if not await check_admin(event):
             return
-        paused = ab.db.is_paused()
-        await ab.db.run_async(ab.db.set_paused, not paused)
-        state_label = ab.texts.PAUSE_ON if not paused else ab.texts.PAUSE_OFF
+        # /pause and /resume are explicit states, not toggles: repeating
+        # /pause must never resume. Legacy keyboard labels keep toggle.
+        text_in = (getattr(event, "raw_text", "") or "").strip()
+        if text_in == "/pause":
+            target = True
+        elif text_in == "/resume":
+            target = False
+        else:
+            target = not ab.db.is_paused()
+        await ab.db.run_async(ab.db.set_paused, target)
+        state_label = ab.texts.PAUSE_ON if target else ab.texts.PAUSE_OFF
         await event.reply(
             state_label,
             buttons=ab._home_inline_keyboard(),
@@ -97,9 +105,15 @@ def register(bot, check_admin):
     async def handle_asleep_toggle(event):
         if not await check_admin(event):
             return
-        asleep = ab.db.is_buyer_asleep()
-        await ab.db.run_async(ab.db.set_buyer_asleep, not asleep)
-        state_label = ab.texts.ASLEEP_ON if not asleep else ab.texts.ASLEEP_OFF
+        text_in = (getattr(event, "raw_text", "") or "").strip()
+        if "Asleep" in text_in or text_in.endswith("Sleep"):
+            target = True
+        elif "Awake" in text_in or text_in.endswith("Wake"):
+            target = False
+        else:
+            target = not ab.db.is_buyer_asleep()
+        await ab.db.run_async(ab.db.set_buyer_asleep, target)
+        state_label = ab.texts.ASLEEP_ON if target else ab.texts.ASLEEP_OFF
         await event.reply(state_label, buttons=ab._home_inline_keyboard(), parse_mode="markdown")
 
     @bot.on(events.NewMessage(pattern=r"^/addsupplier(?:\s+(.+))?"))
@@ -108,6 +122,7 @@ def register(bot, check_admin):
             return
         arg = (event.pattern_match.group(1) or "").strip()
         if not arg:
+            ab._wizard_state[ab.ADMIN_USER_ID] = {"step": "add"}
             await event.reply(
                 ab.texts.SOURCE_ADD_PROMPT,
                 buttons=ab._home_keyboard(),
@@ -405,6 +420,13 @@ def register(bot, check_admin):
         target = int(arg)
         if target < 1:
             await event.reply("⚠️ Sequence number must be at least 1.", buttons=ab._home_keyboard())
+            return
+        if target <= cur_int:
+            await event.reply(
+                f"⚠️ Next post is already #{cur_int + 1}. "
+                "Setting it backwards would duplicate existing post numbers.",
+                buttons=ab._home_keyboard(),
+            )
             return
         val = target - 1
         await ab.db.run_async(ab.db.set_setting, "post_counter", str(val))
