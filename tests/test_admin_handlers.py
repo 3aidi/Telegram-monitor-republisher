@@ -1094,6 +1094,46 @@ class TestPhase5Handlers(unittest.TestCase):
 
         asyncio.run(_run())
 
+    def test_reopened_duplicate_manual_approve_publishes_once(self):
+        """Duplicate-skipped -> Review anyway -> Approve must publish (human
+        override), not loop back to skipped_duplicate; double approve no resend."""
+
+        async def _run():
+            self._add_destination()
+            text = "WTS Bybit verified account $100"
+            winner = self._add_listing(status="published", text=text)
+            db.update_listing_status(winner, "published", published_message_id=4242)
+            sid = self._new_supplier_id(f"d{self._seq}")
+            lid = self._add_listing(status="skipped_duplicate", text=text, supplier_id=sid)
+            skip_id = db.log_skip(sid, self._src_id(), "duplicate", text)
+
+            await _dispatch_callback(self.bot, f"reskip_yes:{skip_id}", self.ADMIN)
+            self.assertEqual(db.get_listing_by_id(lid)["manual_override"], 1)
+            await _dispatch_callback(self.bot, f"approve:{lid}", self.ADMIN)
+
+            self.assertEqual(db.get_listing_by_id(lid)["status"], "published")
+            self.assertEqual(len(self.user_client.sent), 1)
+            await _dispatch_callback(self.bot, f"approve:{lid}", self.ADMIN)
+            self.assertEqual(len(self.user_client.sent), 1, "double approve must not re-publish")
+
+        asyncio.run(_run())
+
+    def test_non_override_duplicate_approve_still_blocked(self):
+        """Without manual override, dedup at publish still blocks a twin."""
+
+        async def _run():
+            self._add_destination()
+            text = "WTS Bybit verified account $100"
+            winner = self._add_listing(status="published", text=text)
+            db.update_listing_status(winner, "published", published_message_id=4343)
+            sid = self._new_supplier_id(f"n{self._seq}")
+            lid = self._add_listing(status="pending_approval", text=text, supplier_id=sid)
+            await _dispatch_callback(self.bot, f"approve:{lid}", self.ADMIN)
+            self.assertEqual(db.get_listing_by_id(lid)["status"], "skipped_duplicate")
+            self.assertEqual(self.user_client.sent, [])
+
+        asyncio.run(_run())
+
     def test_admin_stale_callback_for_unknown_listing(self):
         """A callback for a listing that no longer exists answers 'Listing not
         found' instead of crashing."""

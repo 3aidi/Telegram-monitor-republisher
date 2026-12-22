@@ -424,9 +424,11 @@ async def approved_listings_worker(
                     m.DEDUP_HOURS,
                 )
                 if not claimed:
-                    race_twin = await db.run_async(
-                        db.get_earlier_duplicate_twin, listing_id, m.DEDUP_HOURS
-                    )
+                    race_twin = None
+                    if not listing.get("manual_override"):
+                        race_twin = await db.run_async(
+                            db.get_earlier_duplicate_twin, listing_id, m.DEDUP_HOURS
+                        )
                     if race_twin is not None:
                         await db.run_async(
                             db.mark_duplicate_of, listing_id, race_twin

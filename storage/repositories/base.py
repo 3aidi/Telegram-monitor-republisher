@@ -167,6 +167,7 @@ def init_db(db_path: Optional[str] = None) -> None:
                 fingerprint TEXT,
                 intent TEXT,
                 received_at TEXT,
+                manual_override INTEGER NOT NULL DEFAULT 0,
                 FOREIGN KEY(supplier_id) REFERENCES suppliers(id)
             );
             """
@@ -703,10 +704,24 @@ def _migrate(conn: sqlite3.Connection) -> None:
     if version < 15:
         cursor.execute("PRAGMA user_version = 15")
 
+    # v16: manual_override — admin explicitly sent a skipped listing back to
+    # manual review. That human decision overrides duplicate-content dedup at
+    # publish time (the once-only publish claim still applies). Unconditional
+    # + idempotent, same MIGRATION-1 reasoning as v12/v15.
+    _v16_listings_info = cursor.execute("PRAGMA table_info(listings)").fetchall()
+    if _v16_listings_info:
+        _v16_cols = {r["name"] for r in _v16_listings_info}
+        if "manual_override" not in _v16_cols:
+            cursor.execute(
+                "ALTER TABLE listings ADD COLUMN manual_override INTEGER NOT NULL DEFAULT 0"
+            )
+    if version < 16:
+        cursor.execute("PRAGMA user_version = 16")
+
 # Schema objects the running code depends on. Used by verify_schema() so a
 # diverged database is reported loudly at startup instead of failing later
 # inside a worker, where the traceback is easy to miss.
-_REQUIRED_LISTINGS_COLUMNS = ("hold_until", "duplicate_of", "header_id", "received_at")
+_REQUIRED_LISTINGS_COLUMNS = ("hold_until", "duplicate_of", "header_id", "received_at", "manual_override")
 
 def verify_schema(db_path: str = None) -> list:
     """Return the list of required columns missing from `listings` (empty = ok).

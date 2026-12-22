@@ -99,7 +99,7 @@ async def handle(bot, event, data_str):
         if not listing:
             await event.answer(ab.texts.NOT_FOUND_LISTING, alert=True)
             return True
-        await ab.db.run_async(ab.db.update_listing_status, lid, "pending_approval")
+        await ab.db.run_async(ab.db.send_to_manual_review, lid)
         await ab.db.run_async(
             ab.db.record_audit,
             "skipped_sent_to_review",
@@ -488,9 +488,11 @@ async def handle(bot, event, data_str):
                 ab.DEDUP_HOURS,
             )
             if not claimed:
-                race_twin = await ab.db.run_async(
-                    ab.db.get_earlier_duplicate_twin, listing_id, ab.DEDUP_HOURS
-                )
+                race_twin = None
+                if not listing.get("manual_override"):
+                    race_twin = await ab.db.run_async(
+                        ab.db.get_earlier_duplicate_twin, listing_id, ab.DEDUP_HOURS
+                    )
                 if race_twin is not None:
                     await ab.db.run_async(
                         ab.db.mark_duplicate_of, listing_id, race_twin

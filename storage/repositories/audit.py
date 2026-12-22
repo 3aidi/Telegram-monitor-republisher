@@ -180,11 +180,14 @@ def reopen_skipped(
             return None
         now_iso = datetime.now(timezone.utc).isoformat()
         conn.execute(
-            "UPDATE listings SET status = 'pending_approval', updated_at = ? WHERE id = ?",
+            "UPDATE listings SET status = 'pending_approval', manual_override = 1, "
+            "duplicate_of = NULL, updated_at = ? WHERE id = ?",
             (now_iso, listing["id"]),
         )
         listing = dict(listing)
         listing["status"] = "pending_approval"
+        listing["manual_override"] = 1
+        listing["duplicate_of"] = None
     record_audit("skipped_reopen", listing["id"], detail=f"skip #{skip_id}", db_path=db_path)
     return listing
 

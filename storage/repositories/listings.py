@@ -169,6 +169,24 @@ def update_listing_status(
             (status, published_message_id, post_number, publish_ts, now_iso, listing_id),
         )
 
+def send_to_manual_review(
+    listing_id: int, db_path: Optional[str] = None
+) -> None:
+    """Move a listing to pending_approval as an explicit human override.
+
+    Sets manual_override so the publish-time duplicate gates let it through:
+    the admin already saw it was skipped (e.g. as a duplicate) and chose to
+    review/approve it anyway. The once-only publish claim still prevents
+    double-publishing the same row.
+    """
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with db_session(db_path) as conn:
+        conn.execute(
+            "UPDATE listings SET status = 'pending_approval', manual_override = 1, "
+            "duplicate_of = NULL, updated_at = ? WHERE id = ?",
+            (now_iso, listing_id),
+        )
+
 def update_listing_content(
     listing_id: int,
     clean_text: str,
@@ -589,10 +607,15 @@ def assert_still_unique(
     committed = ("claimed", "publishing", "published")
     with db_session(db_path) as conn:
         row = conn.execute(
-            "SELECT fingerprint FROM listings WHERE id = ?", (listing_id,)
+            "SELECT fingerprint, manual_override FROM listings WHERE id = ?",
+            (listing_id,),
         ).fetchone()
         if row is None:
             return False, None
+        if row["manual_override"]:
+            # Admin reopened this from skipped/manual review: human override
+            # beats duplicate-content dedup (claim still guards double-send).
+            return True, None
         fingerprint = row["fingerprint"]
         if not fingerprint:
             return True, None
@@ -900,14 +923,14 @@ def claim_listing_for_publish(
             WHERE id = ?
               AND status IN ('approved', 'pending_approval', 'pending_review', 'claimed', 'received')
               AND published_message_id IS NULL
-              AND NOT EXISTS (
+              AND (listings.manual_override = 1 OR NOT EXISTS (
                     SELECT 1 FROM listings AS twin
                     WHERE twin.fingerprint IS NOT NULL
                       AND twin.fingerprint = listings.fingerprint
                       AND twin.id != listings.id
                       AND twin.created_at >= ?
                       AND twin.status IN ({placeholders})
-              )
+              ))
             """,
             (post_number, now_iso, listing_id, cutoff, *committed),
         )
