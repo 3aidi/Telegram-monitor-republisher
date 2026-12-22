@@ -1,0 +1,246 @@
+"""Tests: TestCustomEmojiHeaders (split from test_system.py, asserts unchanged)."""
+
+from tests._common import *  # noqa: F401,F403
+from tests._common import _P5FakeBot, _P5FakeEvent, _P5FakeFwdFrom, _P5FakeMsg, _P5FakeUserClient, _utf16_to_char  # noqa: F401
+
+
+class TestCustomEmojiHeaders(unittest.TestCase):
+    """The admin-managed custom-emoji header pool: persistence, the per-listing
+    random-but-sticky pick, the add-header capture flow, and /headers rendering."""
+
+    ADMIN = 777001
+
+    def setUp(self):
+        import admin_bot
+
+        self.admin_mod = admin_bot
+        self._seq = next(_P5_SEQ)
+        self._listing_n = 0
+        self._db_path = os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), f"test_hdr_{self._seq}.db"
+        )
+        db.init_db(self._db_path)
+        self._old_default = db.DEFAULT_DB_PATH
+        self._old_admin_id = admin_bot.ADMIN_USER_ID
+        self._old_wizard = dict(admin_bot._wizard_state)
+        db.DEFAULT_DB_PATH = self._db_path
+        admin_bot.ADMIN_USER_ID = self.ADMIN
+        admin_bot._wizard_state.clear()
+
+    def tearDown(self):
+        import admin_bot
+        db.DEFAULT_DB_PATH = self._old_default
+        admin_bot.ADMIN_USER_ID = self._old_admin_id
+        admin_bot._wizard_state.clear()
+        admin_bot._wizard_state.update(self._old_wizard)
+        for suffix in ("", "-wal", "-shm"):
+            p = self._db_path + suffix
+            if os.path.exists(p):
+                os.remove(p)
+
+    def _new_listing(self):
+        # The fingerprint must be unique per listing: it is what db dedupes on,
+        # so reusing it would silently collapse every extra listing into the
+        # first one and make a "random pick per listing" test meaningless.
+        tag = f"h{self._seq}-{self._listing_n}"
+        self._listing_n += 1
+        return db.insert_listing(
+            self._new_supplier_id(tag),
+            9000 + self._seq * 1000 + self._listing_n,
+            game_name="Bybit",
+            rank_tier=None,
+            status="pending_approval",
+            raw_text="WTS Bybit full $100",
+            clean_text="Bybit full",
+            fingerprint=db.make_listing_fingerprint(tag, price=100.0),
+        )
+
+    def _new_supplier_id(self, name):
+        return db.add_supplier(f"@hdr_{name}_{self._seq}", channel_id=-1009900000 + self._seq)
+
+    # ---- storage ---------------------------------------------------------
+    def test_add_list_get_delete_header_roundtrip(self):
+        emoji = [{"alt": "W", "doc_id": 11}, {"alt": "T", "doc_id": 12},
+                 {"alt": "B", "doc_id": 13}]
+        hid = db.add_header(emoji)
+        self.assertIsInstance(hid, int)
+        self.assertEqual(db.count_headers(), 1)
+
+        got = db.get_header(hid)
+        self.assertEqual([p["doc_id"] for p in got["emoji"]], [11, 12, 13])
+        self.assertEqual([p["alt"] for p in got["emoji"]], ["W", "T", "B"])
+        self.assertEqual(len(db.list_headers()), 1)
+
+        db.delete_header(hid)
+        self.assertIsNone(db.get_header(hid))
+        self.assertEqual(db.count_headers(), 0)
+        self.assertEqual(db.list_headers(), [])
+
+    def test_headers_listed_in_sequential_id_order(self):
+        ids = [db.add_header([{"alt": a, "doc_id": d} for a, d in _wtb_header(base=2000 + n * 10)])
+               for n in range(3)]
+        listed = [h["id"] for h in db.list_headers()]
+        self.assertEqual(listed, sorted(ids))
+
+    def test_resolve_returns_none_when_pool_empty(self):
+        lid = self._new_listing()
+        self.assertIsNone(db.resolve_header_for_listing(lid))
+
+    # ---- the sticky pick -------------------------------------------------
+    def test_resolve_is_sticky_for_the_same_listing(self):
+        for d in (31, 32, 33):
+            db.add_header([{"alt": a, "doc_id": d * 10 + i} for i, a in
+                           enumerate("WTB")])
+        lid = self._new_listing()
+        first = db.resolve_header_for_listing(lid)
+        self.assertIsNotNone(first)
+        for _ in range(25):
+            self.assertEqual(db.resolve_header_for_listing(lid), first,
+                             "a listing must keep the header it was given")
+        self.assertEqual(db.get_listing_by_id(lid)["header_id"], first)
+
+    def test_resolve_covers_the_whole_pool_over_many_listings(self):
+        ids = {db.add_header([{"alt": a, "doc_id": 400 + n * 10 + i} for i, a in
+                              enumerate("WTB")]) for n in range(4)}
+        picked = {db.resolve_header_for_listing(self._new_listing())
+                  for _ in range(60)}
+        self.assertEqual(picked, ids, "every header in the pool should be reachable")
+
+    def test_resolve_repicks_when_the_pinned_header_was_deleted(self):
+        keep = db.add_header([{"alt": a, "doc_id": 501 + i} for i, a in enumerate("WTB")])
+        doomed = db.add_header([{"alt": a, "doc_id": 601 + i} for i, a in enumerate("XYZ")])
+        lid = self._new_listing()
+        with db.db_session() as conn:
+            conn.execute("UPDATE listings SET header_id = ? WHERE id = ?", (doomed, lid))
+        db.delete_header(doomed)
+        self.assertEqual(db.resolve_header_for_listing(lid), keep)
+
+    # ---- admin capture ---------------------------------------------------
+    def test_custom_emoji_spans_read_alt_and_doc_id_in_order(self):
+        import admin_bot
+        msg = _emoji_message("WTB", [("W", 11), ("T", 12), ("B", 13)])
+        self.assertEqual(
+            admin_bot._extract_custom_emoji(msg),
+            [{"alt": "W", "doc_id": 11}, {"alt": "T", "doc_id": 12},
+             {"alt": "B", "doc_id": 13}],
+        )
+
+    def test_custom_emoji_spans_ignore_plain_text_and_entities(self):
+        import admin_bot
+        from telethon.tl.types import MessageEntityBold
+        msg = _types.SimpleNamespace(
+            text="W bold T B",
+            entities=[MessageEntityBold(offset=2, length=4)],
+        )
+        self.assertEqual(admin_bot._extract_custom_emoji(msg), [])
+
+    def test_non_emoji_residue_flags_stray_text(self):
+        import admin_bot
+        msg = _emoji_message("WTB $99 dm me", [("W", 1), ("T", 2), ("B", 3)])
+        spans = admin_bot._custom_emoji_spans(msg)
+        self.assertEqual(admin_bot._non_emoji_residue(msg, spans), "$99 dm me")
+
+    def test_non_emoji_residue_allows_spaces_and_newlines(self):
+        import admin_bot
+        for text in ("WTB", "W T B", "W\nT\nB", "  W T B  "):
+            msg = _emoji_message(text, [("W", 1), ("T", 2), ("B", 3)])
+            spans = admin_bot._custom_emoji_spans(msg)
+            self.assertEqual(admin_bot._non_emoji_residue(msg, spans), "", text)
+
+    def test_non_emoji_residue_handles_multibyte_alt(self):
+        import admin_bot
+        flag = "\U0001F1EB\U0001F1E7"
+        msg = _emoji_message(flag + "TB", [(flag, 1), ("T", 2), ("B", 3)])
+        spans = admin_bot._custom_emoji_spans(msg)
+        self.assertEqual(len(spans), 3)
+        self.assertEqual(spans[0]["alt"], flag)
+        self.assertEqual(admin_bot._non_emoji_residue(msg, spans), "")
+
+    def test_headers_command_is_the_only_way_in(self):
+        """There is no /addheader and no home button: /headers plus its ➕ row is
+        the whole surface. The 🅰 Headers text route survives only so an old
+        keyboard cached on a client still lands somewhere useful."""
+        import admin_bot
+        self.assertEqual(admin_bot.HEADERS_BTN[0], "\U0001F170")
+        self.assertTrue(_re.search(admin_bot.HEADERS_ROUTE_RE, "/headers"))
+        self.assertTrue(_re.search(admin_bot.HEADERS_ROUTE_RE, admin_bot.HEADERS_BTN))
+        self.assertNotIn("/addheader", admin_bot._help_text())
+
+    # ---- rendering -------------------------------------------------------
+    def test_headers_menu_text_lists_saved_headers(self):
+        import admin_bot
+        db.add_header([{"alt": a, "doc_id": 700 + i} for i, a in enumerate("WTB")])
+        text = admin_bot._headers_menu_text(db.list_headers())
+        self.assertIn("1 header saved", text)
+        buttons = admin_bot._headers_buttons(db.list_headers())
+        datas = [b.data.decode() for row in buttons for b in row]
+        self.assertIn("delheader:1", datas)
+
+    def test_headers_menu_text_handles_empty_pool(self):
+        import admin_bot
+        text = admin_bot._headers_menu_text([])
+        self.assertIn("No headers saved", text)
+        self.assertIn("no header line", text)
+        # With nothing saved there is still a way in (the add button) and a way
+        # back, so the submenu is never a dead end.
+        datas = [b.data.decode() for row in admin_bot._headers_buttons([]) for b in row]
+        self.assertIn("headeradd", datas)
+
+    def test_header_buttons_are_not_on_the_home_screens(self):
+        """Headers are command-only: /headers reaches the screen, but neither
+        home keyboard advertises it. A stale client-side keyboard must not be
+        the only way in, and Home should not carry a rarely-used button."""
+        import admin_bot
+        reply_labels = [b.button.text for row in admin_bot._home_keyboard() for b in row]
+        inline_datas = [b.data.decode() for row in admin_bot._home_inline_keyboard()
+                        for b in row]
+        self.assertNotIn(admin_bot.HEADERS_BTN, reply_labels)
+        self.assertNotIn("home:headers", inline_datas)
+        # …and the other Home entries are all still there.
+        for label in ("⏳ Pending", "📋 Sources", "✅ Published", "🚫 Skipped",
+                      admin_bot.DESTINATIONS_BTN):
+            self.assertIn(label, reply_labels)
+        self.assertIn("home:pending", inline_datas)
+        # The command itself still works and is still registered in the bot menu.
+        self.assertTrue(_re.search(admin_bot.HEADERS_ROUTE_RE, "/headers"))
+
+    def test_headeradd_row_still_offered_inside_the_list(self):
+        """Removing the Home entry must not cost the admin the ability to add a
+        header or delete one from the /headers screen."""
+        import admin_bot
+        hid = db.add_header([{"alt": a, "doc_id": 900 + i} for i, a in enumerate("WTB")])
+        datas = [b.data.decode() for row in admin_bot._headers_buttons(db.list_headers())
+                 for b in row]
+        self.assertIn("headeradd", datas)
+        self.assertIn(f"delheader:{hid}", datas)
+        self.assertIn("menu:home", datas, "a way back to Home must remain")
+
+    def test_help_text_names_the_one_command(self):
+        """With no button to tap, /help has to be the thing that names /headers —
+        and must not advertise a command that no longer exists."""
+        import admin_bot
+        text = admin_bot._help_text()
+        self.assertIn("/headers", text)
+        self.assertNotIn("/addheader", text)
+        self.assertIn("➕", text, "help must say the Add row is how you add one")
+
+    def test_resolved_header_flows_into_a_rendered_post(self):
+        """End to end: a saved header is pinned, then rendered into the post
+        that actually goes out — same emoji the admin chose."""
+        import admin_bot
+        db.add_header([{"alt": a, "doc_id": 800 + i} for i, a in enumerate("WTB")])
+        lid = self._new_listing()
+        row = db.get_listing_by_id(lid)
+
+        async def _run():
+            return await admin_bot._header_emoji_for_listing(lid)
+
+        emoji = asyncio.run(_run())
+        self.assertEqual([d for _, d in emoji], [800, 801, 802])
+        out, entities = parser.build_ai_message(
+            content_lines=["Bybit full"], platform=row["platform_name"] or "Bybit",
+            contact_username="@buyer", header_emoji=emoji, post_number=1,
+        )
+        # The body already names the platform, so no platform line is added.
+        self.assertTrue(out.startswith("#1\nWTB\n\nBybit full\n"), out)
+        self.assertEqual([e.document_id for e in entities][:3], [800, 801, 802])
