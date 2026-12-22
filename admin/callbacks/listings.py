@@ -327,8 +327,10 @@ async def handle(bot, event, data_str):
             await event.client.send_message(
                 ab.ADMIN_USER_ID,
                 ab.texts.SKIP_ALL_DONE.format(count=skipped_count),
+                buttons=ab._home_keyboard(),
                 parse_mode="markdown",
             )
+        await ab._refresh_home_keyboard(bot)
         return True
 
     if data_str == "cancel_skip_all":
@@ -385,6 +387,7 @@ async def handle(bot, event, data_str):
             await event.client.send_message(
                 ab.ADMIN_USER_ID,
                 ab.texts.SKIPPED_MSG.format(id=listing_id),
+                buttons=ab._home_keyboard(),
                 parse_mode="markdown",
             )
         except Exception:
@@ -641,6 +644,7 @@ async def handle(bot, event, data_str):
                 await event.client.send_message(
                     ab.ADMIN_USER_ID,
                     ab.texts.APPROVE_QUEUED.format(id=listing_id),
+                    buttons=ab._home_keyboard(),
                     parse_mode="markdown",
                 )
             except Exception:

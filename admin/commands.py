@@ -283,7 +283,7 @@ def register(bot, check_admin):
         arg = (event.pattern_match.group(1) or "").strip().lower()
         count = ab.db.count_pending_listings()
         if count == 0:
-            await event.reply(ab.texts.NO_PENDING_PAGE, buttons=ab._home_button_row())
+            await event.reply(ab.texts.NO_PENDING_PAGE, buttons=ab._home_keyboard())
             return
         if arg == "confirm":
             skipped_count = await ab.db.run_async(
@@ -294,6 +294,7 @@ def register(bot, check_admin):
             ab._review_session_done = 0
             await event.reply(
                 ab.texts.SKIP_ALL_DONE.format(count=skipped_count),
+                buttons=ab._home_keyboard(),
                 parse_mode="markdown",
             )
             return

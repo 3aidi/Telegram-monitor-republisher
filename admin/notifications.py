@@ -91,6 +91,7 @@ async def send_approval_prompt(
             logger.info("Sent approval prompt (plain fallback) for listing #%s to admin %s", listing_id, admin_id)
         except Exception:
             logger.exception("Failed to send approval prompt to admin for listing #%s", listing_id)
+    await ab._refresh_home_keyboard(bot_client, admin_id)
 
 
 async def send_review_notification(
@@ -144,6 +145,7 @@ async def send_review_notification(
             logger.info("Sent review notification (fallback) for listing #%s to admin %s", listing_id, admin_id)
         except Exception:
             logger.exception("Failed to send review notification for listing #%s", listing_id)
+    await ab._refresh_home_keyboard(bot_client, admin_id)
 
 
 async def send_edit_rejected_alert(
