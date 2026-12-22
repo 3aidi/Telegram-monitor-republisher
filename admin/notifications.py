@@ -223,11 +223,6 @@ async def send_published_alert(
 
 
 
-async def _header_emoji_for_listing(listing_id: int) -> list:
-    """The listing's custom-emoji header as ``[(alt, document_id), ...]``."""
-    return (await ab.db.run_async(ab.db.resolve_header_emoji_for_listing, listing_id))[1]
-
-
 async def _build_preview_text(listing: dict) -> str:
     """Render the exact formatted post for a listing (used by /preview and 👁️ Preview button).
 
@@ -242,7 +237,7 @@ async def _build_preview_text(listing: dict) -> str:
         content_lines=content_lines,
         platform=platform,
         contact_username=ab.CONTACT_USERNAME,
-        header_emoji=await _header_emoji_for_listing(listing["id"]),
+        header_emoji=await ab.db.header_emoji_for_listing(listing["id"]),
         post_number=listing.get("post_number"),
         source_text=listing.get("raw_text"),
     )

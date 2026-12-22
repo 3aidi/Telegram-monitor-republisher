@@ -29,7 +29,7 @@ async def handle(bot, event, data_str):
         if not sanitized_lines:
             sanitized_lines = [pending_raw[:100]]
 
-        header_emoji = await ab._header_emoji_for_listing(listing_id)
+        header_emoji = await ab.db.header_emoji_for_listing(listing_id)
         updated_text, entities = ab.parser.build_ai_message(
             content_lines=sanitized_lines,
             platform=listing.get("platform_name"),
@@ -91,29 +91,7 @@ async def handle(bot, event, data_str):
             pass
         return True
 
-    # ---- Quick UI dismissal & actions ----------------------------------
-    if data_str == "dismiss_msg":
-        await event.answer("Dismissed")
-        try:
-            await event.delete()
-        except Exception:
-            pass
-        return True
-
-    review_open_match = re.match(r"^review_open:(\d+)$", data_str)
-    if review_open_match:
-        lid = int(review_open_match.group(1))
-        listing = ab.db.get_listing_by_id(lid)
-        if not listing:
-            await event.answer(ab.texts.NOT_FOUND_LISTING, alert=True)
-            return True
-        try:
-            await event.delete()
-        except Exception:
-            pass
-        await ab.send_approval_prompt(bot, ab.ADMIN_USER_ID, listing)
-        return True
-
+    # ---- Skipped re-review ---------------------------------------------
     reskip_lid_match = re.match(r"^reskip_lid:(\d+)$", data_str)
     if reskip_lid_match:
         lid = int(reskip_lid_match.group(1))
@@ -135,29 +113,6 @@ async def handle(bot, event, data_str):
             pass
         return True
 
-    force_approve_match = re.match(r"^force_approve:(\d+)$", data_str)
-    if force_approve_match:
-        lid = int(force_approve_match.group(1))
-        listing = ab.db.get_listing_by_id(lid)
-        if not listing:
-            await event.answer(ab.texts.NOT_FOUND_LISTING, alert=True)
-            return True
-        await ab.db.run_async(ab.db.update_listing_status, lid, "approved")
-        await ab.db.run_async(
-            ab.db.record_audit,
-            "force_approved",
-            lid,
-            actor_id=event.sender_id,
-        )
-        ab.notify_approved()
-        await event.answer("Force Approved! 🚀 Queued for publish.")
-        try:
-            await event.delete()
-        except Exception:
-            pass
-        return True
-
-    # ---- Skipped re-review ---------------------------------------------
     if data_str.startswith("reskip:"):
         try:
             skip_id = int(data_str.split(":", 1)[1])
@@ -433,7 +388,7 @@ async def handle(bot, event, data_str):
             content_lines=content_lines,
             platform=platform_name,
             contact_username=ab.CONTACT_USERNAME,
-            header_emoji=await ab._header_emoji_for_listing(listing_id),
+            header_emoji=await ab.db.header_emoji_for_listing(listing_id),
             post_number=post_number,
             source_text=listing.get("raw_text"),
         )

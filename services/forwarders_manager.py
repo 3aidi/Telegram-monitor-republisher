@@ -63,10 +63,6 @@ def normalize_phone_number(phone: str) -> Tuple[bool, str, Optional[str]]:
     return True, "OK", clean
 
 
-def get_in_flight_login(admin_user_id: int) -> Optional[dict]:
-    return _in_flight_logins.get(admin_user_id)
-
-
 async def _safe_disconnect(client: Any) -> None:
     try:
         await client.disconnect()

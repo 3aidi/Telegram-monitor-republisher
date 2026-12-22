@@ -1,24 +1,14 @@
 """Tests: TestForwardDedicatedAccount (split from test_system.py, asserts unchanged)."""
 
 from tests._common import *  # noqa: F401,F403
-from tests._common import _P5FakeBot, _P5FakeEvent, _P5FakeFwdFrom, _P5FakeMsg, _P5FakeUserClient, _utf16_to_char  # noqa: F401
+from tests._common import _P5FakeMsg
 
 
 class TestForwardDedicatedAccount(unittest.TestCase):
-    def _fresh_db(self, name: str) -> str:
-        path = os.path.join(tempfile.gettempdir(), name)
-        if os.path.exists(path):
-            os.remove(path)
-        db.init_db(path)
-        return path
+    _fresh_db = staticmethod(fresh_db)
 
     def _sql(self, forwarding_id: int, db_path=None):
-        import sqlite3
-        conn = sqlite3.connect(db_path)
-        conn.row_factory = sqlite3.Row
-        row = conn.execute("SELECT * FROM forwardings WHERE id = ?", (forwarding_id,)).fetchone()
-        conn.close()
-        return dict(row) if row else None
+        return query_forwarding_row(forwarding_id, db_path)
 
     def test_forward_queue_uses_forward_client_for_all_destinations_by_default(self):
         """When forward_client is provided, it forwards to ALL destinations by default."""
@@ -233,8 +223,9 @@ class TestForwardDedicatedAccount(unittest.TestCase):
                     users = getattr(event, "users", None) or []
                     user_ids = [getattr(u, "id", None) for u in users] if users else []
                     if event.user_id == me.id or me.id in user_ids:
+                        from core.runtime import is_group_chat
                         chat = await event.get_chat()
-                        if not main_mod.is_group_chat(chat):
+                        if not is_group_chat(chat):
                             return
                         chat_id = db.normalize_channel_id(chat)
                         if chat_id:

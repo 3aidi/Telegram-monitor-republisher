@@ -5,7 +5,7 @@ import random
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
-from .base import db_session
+from .base import db_session, run_async
 
 # ---------------------------------------------------------------------------
 # Custom-emoji headers (admin-managed pool, schema v12).
@@ -76,12 +76,6 @@ def get_header(header_id: Optional[int], db_path: Optional[str] = None) -> Optio
         row = conn.execute("SELECT * FROM headers WHERE id = ?", (int(header_id),)).fetchone()
     return _row_to_header(row)
 
-def count_headers(db_path: Optional[str] = None) -> int:
-    """How many headers are available to pick from (0 = posts render headerless)."""
-    with db_session(db_path) as conn:
-        row = conn.execute("SELECT COUNT(*) AS n FROM headers").fetchone()
-    return int(row["n"]) if row else 0
-
 def delete_header(header_id: int, db_path: Optional[str] = None) -> bool:
     """Delete a header. Returns True when a row was actually removed.
 
@@ -142,4 +136,11 @@ def resolve_header_emoji_for_listing(
     if not header:
         return None, []
     return header_id, [(part["alt"], part["doc_id"]) for part in header["emoji"]]
+
+
+async def header_emoji_for_listing(
+    listing_id: int, db_path: Optional[str] = None
+) -> List[Tuple[str, int]]:
+    """Return the listing's sticky custom-emoji header as ``[(alt, doc_id), ...]``."""
+    return (await run_async(resolve_header_emoji_for_listing, listing_id, db_path))[1]
 

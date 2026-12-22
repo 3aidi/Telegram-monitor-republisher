@@ -17,21 +17,6 @@ import main as m
 
 logger = logging.getLogger("monitor")
 
-async def header_emoji_for_listing(listing_id: int) -> list:
-    """Return the listing's header as a list of ``(alt, document_id)`` pairs.
-
-    The pick is made by ``db.resolve_header_for_listing`` and is STICKY: the
-    first render of a listing draws one at random from the admin's pool and
-    every later render (approve, edit, stale-claim recovery) reuses it, so the
-    admin preview is always the post that ships. Returns ``[]`` when the admin
-    has not added any header yet, which renders the post with no header line.
-
-    The pick is a DB WRITE on first call, so it runs in a worker thread like
-    every other write from async code (db.py ASYNC-1). Both DB calls share one
-    thread hop and one connection.
-    """
-    return (await resolve_listing_header(listing_id))[1]
-
 
 async def resolve_listing_header(listing_id: int) -> Tuple[Optional[int], list]:
     """Resolve this listing's header once, returning ``(header_id, emoji)``."""

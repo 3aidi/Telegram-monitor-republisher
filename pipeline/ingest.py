@@ -141,15 +141,6 @@ async def resolve_supplier_entities(
     return resolved
 
 
-
-
-async def resolve_chat(client: TelegramClient, supplier: dict):
-    """Get the TDLib/Telethon entity for a supplier row."""
-    if supplier.get("channel_id"):
-        return await client.get_entity(supplier["channel_id"])
-    return await client.get_entity(supplier["channel_username"])
-
-
 _supplier_cache_by_chat_id: Dict[int, Optional[dict]] = {}
 _supplier_cache_by_username: Dict[str, Optional[dict]] = {}
 _supplier_neg_cache: Dict[int, float] = {}

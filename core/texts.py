@@ -15,16 +15,11 @@ CANCELLED = "Cancelled"
 BTN_HOME = "Home"
 BTN_BACK = "Back"
 BTN_CANCEL = "Cancel"
-BTN_PREV = "Prev"
 BTN_NEXT = "Next"
-PAGE_FOOTER = "Page {page} of {pages}"
-SOURCE_LINK_BTN = "🔗 Source"
-POST_LINK_BTN = "🔗 Post"
 NOT_FOUND_LISTING = "Listing not found."
 
 # ═══════════════════════════ HOME & NAVIGATION ═══════════════════════════
 HOME = "⚡ **Control Center**"
-HOME_LANDING = "⚡ **Control Center**"
 HELP = (
     "⚡ **Control Center**\n\n"
     "• /pending · Review queue\n"
@@ -98,12 +93,9 @@ REVIEW_CARD = (
 )
 REVIEW_PLATFORM_NONE = "—"
 REVIEW_POS_REMAINING = "{remaining} remaining"
-REVIEW_NOTICE = "📬 Review needed: Listing #{id}\n{source}\nTap /pending to review."
-REVIEW_NOTICE_SOURCE = "Source: {source}\n"
 NO_PENDING = "✅ Nothing pending."
 NO_PENDING_PAGE = "✅ No listings pending approval right now."
 QUEUE_FINISHED = "✅ Review queue finished — No pending listings right now."
-BTN_PREVIEW = "Preview"
 BTN_EDIT = "Edit"
 BTN_APPROVE = "Approve"
 BTN_SKIP = "Skip"
@@ -149,22 +141,10 @@ APPROVE_DONE = "✅ Listing #{id} Published! · Post #{post}"
 APPROVE_QUEUED = "✅ Listing #{id} queued for republishing."
 
 # ═══════════════════════════ LIVE ALERTS & NOTIFICATIONS ═══════════════════════════
-PUBLISHED_ALERT = (
-    "✅ **Published — Post {post}**\n"
-    + LINE + "\n"
-    "Platform: {platform}\n"
-    "Supplier: {source}\n"
-    + LINE + "\n"
-)
 PUBLISHED_POST = "#{n}"
 PUBLISHED_LISTING = "Listing #{id}"
 PLATFORM_UNKNOWN = "—"
-FORMAT_LISTING = "{n}. **#{id}** | {platform} | DM | {source}\n   Status: `{status}` | {created}"
-SKIP_NOTICE = "⏳ Skipped — {reason} — {source}{listing}"
-SKIP_NOTICE_LISTING = " — Listing #{id}"
 BTN_REREVIEW = "Review"
-SKIP_ALERT = "⏭️ Skipped — {reason} — Listing #{id}{source}"
-SKIP_ALERT_SOURCE = " from {source}"
 DUP_BURST = (
     "♻️ **Duplicate burst collapsed**\n"
     "Kept Listing #{winner} from {source}.\n"
@@ -270,7 +250,6 @@ INVALID_REF = "Invalid reference."
 SOURCE_REMOVE_USAGE = "Usage: `/removesupplier @channel_or_id`"
 SOURCE_REMOVE_MISSING = "❌ Source **{name}** not found."
 SOURCE_REMOVED = "🗑 @{name} deleted."
-SOURCE_ADD_USAGE = "Usage: `/addsupplier @channel_or_id`"
 SOURCE_ADD_PROMPT_PLAIN = "\nTap **➕ Add Source** to configure."
 DEDUPE_NONE = "🧹 No duplicates found."
 DEDUPE_TITLE = "🧹 **Merged {n} duplicate(s)**"
@@ -290,12 +269,7 @@ RESEED_FAIL = "Re-seed failed — check logs."
 
 # ═══════════════════════════ DESTINATIONS (CHANNELS/GROUPS) ═══════════════════════════
 DESTS_EMPTY = "No destinations configured.\n\nTap **➕ Add Destination** to forward posts."
-DESTS_MENU = "\nTap a destination below to manage it.\n\n"
 BTN_ADD_DEST = "Add Destination"
-DEST_NOTE_OFF = " (disabled)"
-DEST_NOTE_DEAD = " — not delivering"
-DEST_NOTE_FLAPPING = " — {pct:.0f}% failed"
-DEST_NOTE_THROTTLED = " — {n} queued"
 DEST_DETAIL_CARD = "{header}{health}\n\nSelect action:"
 DEST_HEADER = "{icon} **{name}**\nStatus: {state}"
 DEST_STATE_ON = "Active"
@@ -317,7 +291,6 @@ DEST_DELETE_ASK = (
     "Forwarding stops immediately. History preserved."
 )
 DEST_DELETE_PERM = "🗑 **Destination deleted.**\n{name} removed."
-DEST_DELETED = "🗑 {name} deleted."
 DEST_ADD_PROMPT = (
     "🎯 **Add Destination Group**\n\n"
     "Send any of the following:\n"
@@ -404,8 +377,6 @@ BTN_MAIN_CHANNEL = "Main Channel"
 
 # ═══════════════════════════ CUSTOM EMOJI HEADERS ═══════════════════════════
 HEADERS_EMPTY = "No headers saved yet (posts have no header line).\nTap ➕ Add Header to add {n} custom emoji."
-HEADERS_MENU = "**{count} header{s} saved** — picked at random.\nTap 🗑 to delete."
-BTN_ADD_HEADER = "Add Header"
 HEADER_ADD_PROMPT = (
     "🏷️ **Add Custom Header**\n\n"
     "Send exactly {n} custom emoji in one message:\n"
@@ -433,7 +404,6 @@ HEADER_STRAY = (
 )
 HEADER_SAVE_FAIL = "❌ Could not save header. Try again."
 HEADER_SAVED = "✅ Saved as **header #{n}**.\nPress the header to delete"
-HEADER_DELETE_HINT = "Press the header to delete"
 
 # ═══════════════════════════ SYSTEM & STARTUP ALERTS ═══════════════════════════
 MANUAL_MODE_ONLINE = "🛠 **Manual mode online.** Ingestion and auto-publish paused."
@@ -453,7 +423,6 @@ HEALTH_STATUS = (
     "• Active Destinations: {dests}\n"
     "• Inbound Activity: {last_msg}"
 )
-HEALTH_ALERT = "⚠️ **System Health Alert**\n" + LINE + "\n{alert}"
 
 # ═══════════════════════════ TELEGRAM BOT MENU ═══════════════════════════
 BOT_MENU = [

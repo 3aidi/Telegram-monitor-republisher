@@ -214,10 +214,6 @@ def set_supplier_active(
         )
         return cursor.rowcount > 0
 
-def remove_supplier(channel_username: str, db_path: Optional[str] = None) -> bool:
-    """Mark supplier as inactive."""
-    return set_supplier_active(channel_username, False, db_path=db_path)
-
 def list_suppliers(
     active_only: bool = False, db_path: Optional[str] = None
 ) -> List[Dict[str, Any]]:

@@ -1,7 +1,6 @@
 """Tests: TestCustomEmojiHeaders (split from test_system.py, asserts unchanged)."""
 
 from tests._common import *  # noqa: F401,F403
-from tests._common import _P5FakeBot, _P5FakeEvent, _P5FakeFwdFrom, _P5FakeMsg, _P5FakeUserClient, _utf16_to_char  # noqa: F401
 
 
 class TestCustomEmojiHeaders(unittest.TestCase):
@@ -64,16 +63,14 @@ class TestCustomEmojiHeaders(unittest.TestCase):
                  {"alt": "B", "doc_id": 13}]
         hid = db.add_header(emoji)
         self.assertIsInstance(hid, int)
-        self.assertEqual(db.count_headers(), 1)
+        self.assertEqual(len(db.list_headers()), 1)
 
         got = db.get_header(hid)
         self.assertEqual([p["doc_id"] for p in got["emoji"]], [11, 12, 13])
         self.assertEqual([p["alt"] for p in got["emoji"]], ["W", "T", "B"])
-        self.assertEqual(len(db.list_headers()), 1)
 
         db.delete_header(hid)
         self.assertIsNone(db.get_header(hid))
-        self.assertEqual(db.count_headers(), 0)
         self.assertEqual(db.list_headers(), [])
 
     def test_headers_listed_in_sequential_id_order(self):
@@ -119,8 +116,9 @@ class TestCustomEmojiHeaders(unittest.TestCase):
     def test_custom_emoji_spans_read_alt_and_doc_id_in_order(self):
         import admin_bot
         msg = _emoji_message("WTB", [("W", 11), ("T", 12), ("B", 13)])
+        spans = admin_bot._custom_emoji_spans(msg)
         self.assertEqual(
-            admin_bot._extract_custom_emoji(msg),
+            [{"alt": s["alt"], "doc_id": s["doc_id"]} for s in spans],
             [{"alt": "W", "doc_id": 11}, {"alt": "T", "doc_id": 12},
              {"alt": "B", "doc_id": 13}],
         )
@@ -132,7 +130,7 @@ class TestCustomEmojiHeaders(unittest.TestCase):
             text="W bold T B",
             entities=[MessageEntityBold(offset=2, length=4)],
         )
-        self.assertEqual(admin_bot._extract_custom_emoji(msg), [])
+        self.assertEqual(admin_bot._custom_emoji_spans(msg), [])
 
     def test_non_emoji_residue_flags_stray_text(self):
         import admin_bot
@@ -170,15 +168,17 @@ class TestCustomEmojiHeaders(unittest.TestCase):
     def test_headers_menu_text_lists_saved_headers(self):
         import admin_bot
         db.add_header([{"alt": a, "doc_id": 700 + i} for i, a in enumerate("WTB")])
-        text = admin_bot._headers_menu_text(db.list_headers())
+        text, entities = admin_bot._headers_menu_payload(db.list_headers())
         self.assertIn("1 header saved", text)
+        self.assertEqual(len(entities), 3)
         buttons = admin_bot._headers_buttons(db.list_headers())
         datas = [b.data.decode() for row in buttons for b in row]
         self.assertIn("delheader:1", datas)
 
     def test_headers_menu_text_handles_empty_pool(self):
         import admin_bot
-        text = admin_bot._headers_menu_text([])
+        text, entities = admin_bot._headers_menu_payload([])
+        self.assertEqual(entities, [])
         self.assertIn("No headers saved", text)
         self.assertIn("no header line", text)
         # With nothing saved there is still a way in (the add button) and a way
@@ -227,13 +227,12 @@ class TestCustomEmojiHeaders(unittest.TestCase):
     def test_resolved_header_flows_into_a_rendered_post(self):
         """End to end: a saved header is pinned, then rendered into the post
         that actually goes out — same emoji the admin chose."""
-        import admin_bot
         db.add_header([{"alt": a, "doc_id": 800 + i} for i, a in enumerate("WTB")])
         lid = self._new_listing()
         row = db.get_listing_by_id(lid)
 
         async def _run():
-            return await admin_bot._header_emoji_for_listing(lid)
+            return await db.header_emoji_for_listing(lid)
 
         emoji = asyncio.run(_run())
         self.assertEqual([d for _, d in emoji], [800, 801, 802])

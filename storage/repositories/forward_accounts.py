@@ -62,33 +62,6 @@ def list_forward_accounts(
         return [dict(row) for row in rows]
 
 
-def get_forward_account_by_session(
-    session_name: str, db_path: Optional[str] = None
-) -> Optional[Dict[str, Any]]:
-    """Look up a forwarder account by session name."""
-    clean_session = (session_name or "").strip()
-    if not clean_session:
-        return None
-    with db_session(db_path) as conn:
-        row = conn.execute(
-            "SELECT * FROM forward_accounts WHERE session_name = ?", (clean_session,)
-        ).fetchone()
-        return dict(row) if row else None
-
-
-def set_forward_account_active(
-    account_id: int, active: bool, db_path: Optional[str] = None
-) -> bool:
-    """Enable or disable a forwarder account."""
-    now_iso = datetime.now(timezone.utc).isoformat()
-    with db_session(db_path) as conn:
-        cursor = conn.execute(
-            "UPDATE forward_accounts SET active = ?, updated_at = ? WHERE id = ?",
-            (1 if active else 0, now_iso, account_id),
-        )
-        return cursor.rowcount > 0
-
-
 def delete_forward_account(
     account_id: int, db_path: Optional[str] = None
 ) -> bool:

@@ -1,7 +1,7 @@
 """Tests: TestPhase5Handlers (split from test_system.py, asserts unchanged)."""
 
 from tests._common import *  # noqa: F401,F403
-from tests._common import _P5FakeBot, _P5FakeEvent, _P5FakeFwdFrom, _P5FakeMsg, _P5FakeUserClient, _utf16_to_char  # noqa: F401
+from tests._common import _P5FakeBot, _P5FakeFwdFrom, _P5FakeMsg, _P5FakeUserClient
 
 
 class TestPhase5Handlers(unittest.TestCase):
@@ -14,9 +14,12 @@ class TestPhase5Handlers(unittest.TestCase):
     def setUp(self):
         import admin_bot
         import main
+        from pipeline import ingest as _ingest, workers as _workers
 
         self.admin_mod = admin_bot
         self.main_mod = main
+        self.ingest_mod = _ingest
+        self.workers_mod = _workers
         self._seq = next(_P5_SEQ)
 
         # ---- a FRESH database per test: every handler/worker call below routes
@@ -149,11 +152,11 @@ class TestPhase5Handlers(unittest.TestCase):
         decide) without waiting out the real hold, so a test asserting a final
         status exercises the same code path the worker runs.
         """
-        await self.main_mod._process_supplier_message(
+        await self.ingest_mod._process_supplier_message(
             self.user_client, self.bot, sup, msg
         )
         self._release_hold()
-        return await self.main_mod.drain_held_listings(
+        return await self.workers_mod.drain_held_listings(
             self.user_client, self.bot, limit
         )
 
@@ -223,7 +226,7 @@ class TestPhase5Handlers(unittest.TestCase):
             for i in range(5):
                 msg = _P5FakeMsg(700000 + self._seq * 10 + i, text=text,
                                  media=None, chat=chat)
-                await self.main_mod._process_supplier_message(
+                await self.ingest_mod._process_supplier_message(
                     self.user_client, self.bot, sup, msg
                 )
 
@@ -238,7 +241,7 @@ class TestPhase5Handlers(unittest.TestCase):
             )
 
             self._release_hold()
-            await self.main_mod.drain_held_listings(self.user_client, self.bot, 50)
+            await self.workers_mod.drain_held_listings(self.user_client, self.bot, 50)
 
             rows = [db.get_listing_by_id(r["id"]) for r in rows]
             dupes = [r for r in rows if r["status"] == "skipped_duplicate"]
@@ -280,35 +283,92 @@ class TestPhase5Handlers(unittest.TestCase):
         asyncio.run(_run())
 
     def test_rejected_listing_blocks_an_identical_repost_within_memory_window(self):
-        """An admin rejection must suppress an identical re-post for
-        REJECT_MEMORY_MINUTES (3h) — the gap that let #95 publish 1m43s after
-        # #94 was rejected. A rejection older than the window does not block."""
+        """An admin rejection must suppress an identical held re-post for
+        REJECT_MEMORY_MINUTES (3h) via claim_held_listing — the gap that let #95
+        publish 1m43s after #94 was rejected. A rejection older than the window
+        does not block."""
 
         async def _run():
             sup = self._add_supplier("reject_src")
             text = "WTS Bybit account $100"
-            src_id = 710000 + self._seq
+            fp = db.make_listing_fingerprint(text, price=100.0)
+            src_id = 710000 + self._seq * 10
 
             rejected = db.insert_listing(
                 sup["id"], src_id, game_name="Bybit", rank_tier=None,
                 status="rejected", raw_text=text, clean_text=text,
-                fingerprint=db.make_listing_fingerprint(text, price=100.0),
+                fingerprint=fp,
             )
             db.update_listing_status(rejected, "rejected")
             # Dedup windows run from created_at, so backdate arrival time.
             self._age_created("listings", rejected, seconds=60 * 60)  # 1h old
 
-            self.assertIsNotNone(
-                db.find_recent_similar_listing(text, price=100.0, hours=8),
-                "a 1h-old rejection must still block the re-post",
+            repost_within_window = db.insert_listing(
+                sup["id"], src_id + 1, game_name="Bybit", rank_tier=None,
+                status="held", raw_text=text, clean_text=text,
+                fingerprint=fp,
+            )
+            self.assertEqual(
+                db.claim_held_listing(repost_within_window, hours=8),
+                rejected,
+                "a 1h-old rejection must block the held re-post in claim_held_listing",
+            )
+            db.mark_duplicate_of(repost_within_window, rejected)
+
+            # Past the 3h rejection memory (even inside the 8h DEDUP_HOURS window)
+            # a fresh copy wins its claim again.
+            self._age_created("listings", rejected, seconds=60 * 60 * 4)
+            repost_after_window = db.insert_listing(
+                sup["id"], src_id + 2, game_name="Bybit", rank_tier=None,
+                status="held", raw_text=text, clean_text=text,
+                fingerprint=fp,
+            )
+            self.assertEqual(
+                db.claim_held_listing(repost_after_window, hours=8),
+                repost_after_window,
+                "a 4h-old rejection must have aged out of REJECT_MEMORY_MINUTES",
             )
 
-            # Past the 3h rejection memory the copy is free again.
-            self._age_created("listings", rejected, seconds=60 * 60 * 4)
-            self.assertIsNone(
-                db.find_recent_similar_listing(text, price=100.0, hours=8),
-                "a 4h-old rejection must have aged out",
+        asyncio.run(_run())
+
+    def test_admin_skip_blocks_repost_end_to_end_within_reject_memory_window(self):
+        """End-to-end R4 regression: tapping Skip on a pending listing marks it
+        skipped_admin, which blocks an identical repost through _ingest_and_drain
+        within REJECT_MEMORY_MINUTES and allows it once the window expires."""
+
+        async def _run():
+            sup = self._add_supplier("admin_skip_mem_src")
+            chat = _types.SimpleNamespace(id=-1009990042)
+            text = "WTB Wise Business verified account EU $150"
+            base_id = 715000 + self._seq * 10
+
+            first = db.insert_listing(
+                sup["id"], base_id, game_name="Wise", rank_tier=None,
+                status="pending_approval", raw_text=text, clean_text=text,
+                fingerprint=db.make_listing_fingerprint(text, price=150.0),
             )
+            await _dispatch_callback(self.bot, f"skip:{first}", self.ADMIN)
+            self.assertEqual(db.get_listing_by_id(first)["status"], "skipped_admin")
+
+            # Identical repost arrives 30 minutes later (< 180m window) -> blocked!
+            self._age_created("listings", first, seconds=30 * 60)
+            msg_blocked = _P5FakeMsg(base_id + 1, text=text, media=None, chat=chat)
+            await self._ingest_and_drain(sup, msg_blocked)
+
+            blocked_row = db.get_listing_by_source(sup["id"], base_id + 1)
+            self.assertIsNotNone(blocked_row)
+            self.assertEqual(blocked_row["status"], "skipped_duplicate")
+            self.assertEqual(blocked_row["duplicate_of"], first)
+            self.assertEqual(self.user_client.sent, [])
+
+            # Once the admin skip is 4h old (> 180m window), a new repost claims cleanly.
+            self._age_created("listings", first, seconds=4 * 3600)
+            repost_due = db.insert_listing(
+                sup["id"], base_id + 2, game_name="Wise", rank_tier=None,
+                status="held", raw_text=text, clean_text=text,
+                fingerprint=db.make_listing_fingerprint(text, price=150.0),
+            )
+            self.assertEqual(db.claim_held_listing(repost_due, hours=8), repost_due)
 
         asyncio.run(_run())
 
@@ -324,8 +384,15 @@ class TestPhase5Handlers(unittest.TestCase):
         )
         db.update_listing_status(a, "published", published_message_id=1,
                                  post_number=1)
-        self.assertIsNone(
-            db.find_recent_similar_listing("WTS something", price=None, hours=8),
+        held_null = db.insert_listing(
+            sup["id"], 720002 + self._seq, game_name=None, rank_tier=None,
+            status="held", raw_text="WTS something", clean_text="WTS something",
+            fingerprint=None,
+        )
+        self.assertEqual(
+            db.claim_held_listing(held_null, hours=8),
+            held_null,
+            "a null fingerprint must never be blocked in claim_held_listing",
         )
         self.assertTrue(
             db.claim_listing_for_publish(
@@ -427,7 +494,7 @@ class TestPhase5Handlers(unittest.TestCase):
             )
             self.user_client.set_channel(self.dest_peer, [_P5FakeMsg(55555, text=expected_text)])
 
-            await self.main_mod._recover_stale_publish_claims(self.user_client)
+            await self.workers_mod._recover_stale_publish_claims(self.user_client)
 
             row = db.get_listing_by_id(lid)
             self.assertEqual(row["status"], "published")
@@ -449,7 +516,7 @@ class TestPhase5Handlers(unittest.TestCase):
             self._age_row("listings", lid)
             self.main_mod.PUBLISH_CLAIM_GRACE_SECONDS = 0
 
-            await self.main_mod._recover_stale_publish_claims(self.user_client)
+            await self.workers_mod._recover_stale_publish_claims(self.user_client)
 
             row = db.get_listing_by_id(lid)
             self.assertEqual(row["status"], "approved", "claim must be released")
@@ -514,7 +581,7 @@ class TestPhase5Handlers(unittest.TestCase):
 
             self._age_row("listings", lid)
             self.main_mod.PUBLISH_CLAIM_GRACE_SECONDS = 0
-            await self.main_mod._recover_stale_publish_claims(self.user_client)
+            await self.workers_mod._recover_stale_publish_claims(self.user_client)
 
             row = db.get_listing_by_id(lid)
             self.assertEqual(row["status"], "published")
@@ -1071,7 +1138,7 @@ class TestPhase5Handlers(unittest.TestCase):
             sup = self._add_supplier("textless_src")
             chat = _types.SimpleNamespace(id=123)
             msg = _P5FakeMsg(620000 + self._seq, text="", media=None, chat=chat)
-            await self.main_mod._process_supplier_message(
+            await self.ingest_mod._process_supplier_message(
                 self.user_client, self.bot, sup, msg
             )
             self.assertIsNone(
@@ -1099,17 +1166,14 @@ class TestPhase5Handlers(unittest.TestCase):
             )
             db.update_listing_status(sid_listing, "published",
                                      published_message_id=700, post_number=70)
-            dedup_before = db.find_recent_similar_listing(text, price=100.0)
-            self.assertIsNotNone(dedup_before)
-            self.assertEqual(dedup_before["id"], sid_listing,
-                             "the seeded published listing must trip the duplicate filter")
 
             msg = _P5FakeMsg(640000 + self._seq, text=text, media=None, chat=chat)
             await self._ingest_and_drain(sup, msg)
 
             new_listing = db.get_listing_by_source(sup_id, 640000 + self._seq)
             self.assertIsNotNone(new_listing)
-            self.assertTrue(str(new_listing["status"]).startswith("skipped_"))
+            self.assertEqual(new_listing["status"], "skipped_duplicate")
+            self.assertEqual(new_listing["duplicate_of"], sid_listing)
             self.assertEqual(self.user_client.sent, [], "never published")
             self.assertEqual(self._forward_rows(new_listing["id"]), [],
                              "skipped content must never be forwarded")

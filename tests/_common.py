@@ -61,6 +61,31 @@ def _utf16_to_char(text: str, utf16_offset: int) -> int:
     return len(text)
 
 
+def fresh_db(name: str) -> str:
+    """Create and initialize a clean SQLite test DB in the system temp dir."""
+    path = os.path.join(tempfile.gettempdir(), name)
+    if os.path.exists(path):
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+    db.init_db(path)
+    return path
+
+
+def query_forwarding_row(forwarding_id: int, db_path: str):
+    """Read a single forwardings row by id as a dict (or None)."""
+    conn = sqlite3.connect(db_path)
+    conn.row_factory = sqlite3.Row
+    try:
+        row = conn.execute(
+            "SELECT * FROM forwardings WHERE id = ?", (forwarding_id,)
+        ).fetchone()
+        return dict(row) if row else None
+    finally:
+        conn.close()
+
+
 
 
 
@@ -111,7 +136,7 @@ class _P5FakeUserClient:
     """User-listener client stand-in. Records every publish/forward and can be
     scanned like the live destination channel (get_messages is what
     publish_guard.confirm_message_on_destination and
-    main._confirm_forward_on_destination read through)."""
+    pipeline.publish._confirm_forward_on_destination read through)."""
 
     def __init__(self):
         self.sent = []

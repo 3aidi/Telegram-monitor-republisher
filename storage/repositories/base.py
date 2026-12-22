@@ -714,7 +714,7 @@ def verify_schema(db_path: str = None) -> list:
     Read-only. Does not raise on a missing file or table so it is safe to call
     straight after init_db() in the startup path.
     """
-    path = db_path or DEFAULT_DB_PATH
+    path = db_path or _get_default_db_path()
     try:
         with db_session(path) as conn:
             rows = conn.execute("PRAGMA table_info(listings)").fetchall()
@@ -807,7 +807,7 @@ def backup_database(
     Creates timestamped copies in `backup_dir` using SQLite's backup API and
     prunes backups older than `retention_days`. Returns destination path on success.
     """
-    path = db_path or DEFAULT_DB_PATH
+    path = db_path or _get_default_db_path()
     if not os.path.exists(path):
         return None
     try:

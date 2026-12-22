@@ -1,7 +1,6 @@
 """Tests: TestDestinationsForwarding (split from test_system.py, asserts unchanged)."""
 
 from tests._common import *  # noqa: F401,F403
-from tests._common import _P5FakeBot, _P5FakeEvent, _P5FakeFwdFrom, _P5FakeMsg, _P5FakeUserClient, _utf16_to_char  # noqa: F401
 
 
 class TestDestinationsForwarding(unittest.TestCase):
@@ -24,21 +23,10 @@ class TestDestinationsForwarding(unittest.TestCase):
             except OSError:
                 time.sleep(0.05)
 
-    def _fresh_db(self, name: str) -> str:
-        path = os.path.join(tempfile.gettempdir(), name)
-        if os.path.exists(path):
-            os.remove(path)
-        db.init_db(path)
-        return path
+    _fresh_db = staticmethod(fresh_db)
 
     def _sql(self, forwarding_id: int, db_path=None):
-        conn = sqlite3.connect(db_path or self.db_path)
-        conn.row_factory = sqlite3.Row
-        row = conn.execute(
-            "SELECT * FROM forwardings WHERE id = ?", (forwarding_id,)
-        ).fetchone()
-        conn.close()
-        return dict(row) if row else None
+        return query_forwarding_row(forwarding_id, db_path or self.db_path)
 
     def _attempt(self, dest_id, status, error=None, retry_count=0):
         """Insert one concluded forward attempt for a specific destination.
@@ -250,15 +238,16 @@ class TestDestinationsForwarding(unittest.TestCase):
                 "is_flapping": False,
             },
         ]
-        text = main_mod._format_destination_health_report(rows)
+        from core.runtime import format_destination_health_report
+        text = format_destination_health_report(rows)
         self.assertIn("@bannedgroup", text)
         self.assertIn("banned", text)
         self.assertNotIn("Fine", text)
         # An all-healthy board must not DM the admin at all.
-        self.assertEqual(main_mod._format_destination_health_report(rows[1:]), "")
+        self.assertEqual(format_destination_health_report(rows[1:]), "")
 
     def test_destination_health_report_includes_numeric_ids(self):
-        import main as main_mod
+        from core.runtime import format_destination_health_report
 
         rows = [
             {
@@ -277,55 +266,57 @@ class TestDestinationsForwarding(unittest.TestCase):
                 "is_flapping": False,
             }
         ]
-        text = main_mod._format_destination_health_report(rows)
+        text = format_destination_health_report(rows)
         self.assertIn("-1003885053436", text)
         self.assertIn("private", text)
 
     def test_destination_icon_and_label_show_health(self):
         """The Destinations list must make an undelivering group visible."""
-        import admin_bot
+        import admin_bot  # noqa: F401
+        from admin.destinations_ui import _destination_health_note, _destination_icon
 
         base = {"id": 1, "chat_id": "@g", "title": "G", "active": 1}
-        self.assertEqual(admin_bot._destination_icon(base), "🟢")
-        self.assertEqual(admin_bot._destination_health_note(base), "")
+        self.assertEqual(_destination_icon(base), "🟢")
+        self.assertEqual(_destination_health_note(base), "")
 
         dead = dict(base, is_dead=True, is_flapping=False, failures=9, attempts=9, fail_pct=100.0)
-        self.assertEqual(admin_bot._destination_icon(dead), "❌")
-        self.assertIn("not delivering", admin_bot._destination_health_note(dead))
+        self.assertEqual(_destination_icon(dead), "❌")
+        self.assertIn("not delivering", _destination_health_note(dead))
 
         flap = dict(base, is_dead=False, is_flapping=True, fail_pct=40.0)
-        self.assertEqual(admin_bot._destination_icon(flap), "⚠️")
-        self.assertIn("40%", admin_bot._destination_health_note(flap))
+        self.assertEqual(_destination_icon(flap), "⚠️")
+        self.assertIn("40%", _destination_health_note(flap))
 
         off = dict(base, active=0, is_dead=True)
-        self.assertEqual(admin_bot._destination_icon(off), "🔴")
-        self.assertIn("disabled", admin_bot._destination_health_note(off))
+        self.assertEqual(_destination_icon(off), "🔴")
+        self.assertIn("disabled", _destination_health_note(off))
 
     def test_destination_open_url_only_for_public_usernames(self):
         """t.me links are built from @handles only — never from internal ids."""
-        import admin_bot
+        from core.runtime import destination_open_url, destination_username
 
-        self.assertEqual(admin_bot._destination_username("@otc_market_binance"),
+        self.assertEqual(destination_username("@otc_market_binance"),
                          "otc_market_binance")
         self.assertEqual(
-            admin_bot.destination_open_url("@otc_market_binance"),
+            destination_open_url("@otc_market_binance"),
             "https://t.me/otc_market_binance",
         )
         # A private supergroup/channel id is an internal identifier: no public
         # URL exists, so nothing may be invented for it.
         for private in ("-1001234567890", -1001234567890, "1001234567890", ""):
-            self.assertIsNone(admin_bot.destination_open_url(private))
-            self.assertEqual(admin_bot._destination_username(private), "")
+            self.assertIsNone(destination_open_url(private))
+            self.assertEqual(destination_username(private), "")
         # Handles that could never have been stored must not become dead links.
         for bad in ("@", "@has space", "@bad/handle", None, "https://t.me/x"):
-            self.assertIsNone(admin_bot.destination_open_url(bad))
+            self.assertIsNone(destination_open_url(bad))
 
     def test_destination_id_line_links_usernames_and_leaves_ids_plain(self):
         """The detail screen's ID line: clickable handle, plain numeric id."""
-        import admin_bot
+        import admin_bot  # noqa: F401
+        from admin.destinations_ui import _destination_id_line
         from telethon.extensions.markdown import parse
 
-        line = admin_bot._destination_id_line("@otc_market_binance")
+        line = _destination_id_line("@otc_market_binance")
         self.assertNotIn("`", line, "an identifier must never be a code span")
         text, entities = parse(line, None)
         urls = [e.url for e in entities if type(e).__name__ == "MessageEntityTextUrl"]
@@ -335,13 +326,13 @@ class TestDestinationsForwarding(unittest.TestCase):
         self.assertEqual(text[entity.offset:entity.offset + entity.length],
                          "@otc_market_binance")
 
-        numeric = admin_bot._destination_id_line("-1001234567890")
+        numeric = _destination_id_line("-1001234567890")
         self.assertEqual(numeric, "ID: -1001234567890")
         self.assertEqual(parse(numeric, None)[1], [],
                          "a numeric id must not be a clickable link")
         # A missing reference drops the line instead of rendering "ID: None".
-        self.assertEqual(admin_bot._destination_id_line(None), "")
-        self.assertEqual(admin_bot._destination_id_line(""), "")
+        self.assertEqual(_destination_id_line(None), "")
+        self.assertEqual(_destination_id_line(""), "")
 
     def test_destinations_list_rows_are_management_only(self):
         """The list keeps one 'dest:<id>' management button per row, no t.me link.
@@ -427,15 +418,16 @@ class TestDestinationsForwarding(unittest.TestCase):
             "last_error": "You're banned from sending messages in supergroups",
             "is_dead": True, "is_flapping": False,
         }
+        from core.runtime import format_destination_health_report
         private = dict(dead, id=2, chat_id="-1003885053436", failures=3, attempts=9)
-        text = main_mod._format_destination_health_report([dead, private])
+        text = format_destination_health_report([dead, private])
         self.assertIn('<a href="https://t.me/bannedgroup">@bannedgroup</a>', text)
         self.assertIn("id -1003885053436", text)
         self.assertNotIn("<code>", text, "identifiers must not be code spans")
 
     def test_destination_health_report_caps_large_dead_lists(self):
         """When 100 failed channels are reported, output is safely capped under 4000 chars."""
-        import main as main_mod
+        from core.runtime import format_destination_health_report
 
         rows = [
             {
@@ -455,7 +447,7 @@ class TestDestinationsForwarding(unittest.TestCase):
             }
             for i in range(1, 101)
         ]
-        text = main_mod._format_destination_health_report(rows)
+        text = format_destination_health_report(rows)
         self.assertIn("Not delivering at all (100)", text)
         self.assertIn("85 more failing destination(s)", text)
         self.assertLess(len(text), 4000, "Must be under Telegram 4096 character limit")
@@ -514,9 +506,10 @@ class TestDestinationsForwarding(unittest.TestCase):
                 self.assertEqual(len(bot.sent), 1, "must be throttled to once a day")
 
                 # Once the window passes it reports again.
+                from pipeline.health import DEST_HEALTH_REPORT_SECONDS
                 main_mod._LAST_DEST_HEALTH_REPORT = (
                     main_mod._LAST_DEST_HEALTH_REPORT
-                    - main_mod.DEST_HEALTH_REPORT_SECONDS
+                    - DEST_HEALTH_REPORT_SECONDS
                     - 1
                 )
                 asyncio.run(main_mod._report_destination_health(bot))
@@ -592,6 +585,7 @@ class TestDestinationsForwarding(unittest.TestCase):
         import os as _os
 
         import main as main_mod
+        from pipeline.health import _admin_chat_id
 
         old_id = main_mod.ADMIN_USER_ID
         old_alias = _os.environ.pop("ADMIN_ID", None)
@@ -600,17 +594,17 @@ class TestDestinationsForwarding(unittest.TestCase):
             main_mod.ADMIN_USER_ID = 0
             _os.environ.pop("ADMIN_ID", None)
             _os.environ.pop("ADMIN_CHAT_ID", None)
-            self.assertIsNone(main_mod._admin_chat_id(), "no admin configured")
+            self.assertIsNone(_admin_chat_id(), "no admin configured")
 
             main_mod.ADMIN_USER_ID = 5883701139
-            self.assertEqual(main_mod._admin_chat_id(), 5883701139)
+            self.assertEqual(_admin_chat_id(), 5883701139)
 
             # Aliases still work for deployments that use them.
             main_mod.ADMIN_USER_ID = 0
             _os.environ["ADMIN_ID"] = "111"
-            self.assertEqual(main_mod._admin_chat_id(), 111)
+            self.assertEqual(_admin_chat_id(), 111)
             _os.environ["ADMIN_ID"] = "not-a-number"
-            self.assertIsNone(main_mod._admin_chat_id(), "garbage must not raise")
+            self.assertIsNone(_admin_chat_id(), "garbage must not raise")
         finally:
             main_mod.ADMIN_USER_ID = old_id
             _os.environ.pop("ADMIN_ID", None)

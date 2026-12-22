@@ -10,11 +10,6 @@ from typing import Dict, List, Optional
 
 from dotenv import load_dotenv
 from telethon import TelegramClient, events
-from telethon.errors import (
-    MessageIdInvalidError,  # noqa: F401  (re-export for admin.callbacks)
-    MessageNotModifiedError,  # noqa: F401  (re-export for admin.callbacks)
-)
-from telethon.tl.types import PeerChannel, PeerChat  # noqa: F401  (re-export for admin handlers)
 
 import storage.db as db
 import pipeline.parser as parser  # noqa: F401  (re-export for admin handlers)
@@ -242,17 +237,6 @@ def set_forward_clients(clients: List[TelegramClient]) -> None:
     forward_client_ref = forward_clients_ref[0] if forward_clients_ref else None
 
 
-def set_forward_client(client: Optional[TelegramClient]) -> None:
-    """Set reference to the forward-dedicated Telethon client (backward compatibility)."""
-    global forward_clients_ref, forward_client_ref
-    forward_client_ref = client
-    if client is not None:
-        if client not in forward_clients_ref:
-            forward_clients_ref.append(client)
-    else:
-        forward_clients_ref = []
-
-
 def add_forward_client(client: TelegramClient) -> None:
     """Add a newly connected forward client to the active pool."""
     global forward_clients_ref, forward_client_ref
@@ -382,9 +366,7 @@ _DEST_PAGE_SIZE = 15
 
 
 
-from core.runtime import (  # noqa: F401  (re-exported for handlers/tests)
-    destination_open_url,
-    destination_username as _destination_username,
+from core.runtime import (  # noqa: F401  (re-exported for handlers)
     format_destination_health_report,
     leave_destination_chat,
 )
@@ -393,9 +375,7 @@ from admin.notifications import (  # noqa: F401  (re-exported; implementation in
     send_review_notification,
     send_edit_rejected_alert,
     send_published_alert,
-    _header_emoji_for_listing,
     _build_preview_text,
-    _skip_notification,
     send_skipped_alert,
     skip_digest_worker,
     _listing_with_draft,
@@ -403,17 +383,13 @@ from admin.notifications import (  # noqa: F401  (re-exported; implementation in
 )
 from admin.ui import (  # noqa: F401  (re-exported; implementation in admin/ui.py)
     _custom_emoji_spans,
-    _extract_custom_emoji,
     _non_emoji_residue,
     _headers_menu_payload,
-    _headers_menu_text,
     _headers_buttons,
     _home_keyboard,
-    _tgram_chat_link,
     _source_url,
     _destination_url,
     _channel_view_buttons,
-    _asleep_label,
     _message_delete_send,
     _listing_action_buttons,
     _esc_md,
@@ -433,16 +409,11 @@ from admin.destinations_ui import (  # noqa: F401  (re-exported; implementation 
     _page_footer,
     _sources_menu_text,
     _sources_buttons,
-    _destination_icon,
-    _destination_health_note,
     _destination_label,
-    _destination_open_button,
-    _destination_id_line,
     _destination_markup,
     _destinations_menu_text,
     _destinations_buttons,
     _edit_destination_menu,
-    _resolve_destination_peer,
     _forwarders_menu_payload,
     _run_add_destination_flow,
     _run_set_main_channel_flow,
@@ -456,7 +427,6 @@ from admin.review import (  # noqa: F401  (re-exported; implementation in admin/
     _relative_time,
     _skipped_digest,
     _published_digest,
-    _review_position_label,
     _advance_review,
     _send_pending_page,
     _post_card,

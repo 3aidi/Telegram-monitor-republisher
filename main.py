@@ -58,13 +58,22 @@ def _spawn_background(coro):
     task.add_done_callback(_done)
     return task
 
+
+def cancel_tracked_background_tasks() -> List[asyncio.Task]:
+    """Cancel every still-running tracked background task."""
+    pending = [t for t in list(_background_tasks) if not t.done()]
+    for t in pending:
+        t.cancel()
+    return pending
+
+
 # ---------------------------------------------------------------------------
 # Configuration from .env
 # ---------------------------------------------------------------------------
-API_ID = get_int_env("API_ID", 0)
-API_HASH = os.environ.get("API_HASH", "")
-DEST_CHANNEL = db.get_dest_channel() or os.environ.get("DEST_CHANNEL", "")
-BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
+API_ID = admin_bot.API_ID
+API_HASH = admin_bot.API_HASH
+DEST_CHANNEL = admin_bot.DEST_CHANNEL
+BOT_TOKEN = admin_bot.BOT_TOKEN
 
 
 def get_dest_channel() -> str:
@@ -78,15 +87,8 @@ def get_dest_channel() -> str:
     )
 
 
-def set_dest_channel(channel: str, update_db: bool = True) -> str:
-    """Update main destination channel in-memory, in db, and in .env."""
-    global DEST_CHANNEL
-    clean = admin_bot.set_dest_channel(channel, update_db=update_db)
-    DEST_CHANNEL = clean
-    return clean
-
-ADMIN_USER_ID = get_int_env("ADMIN_USER_ID", 0)
-CONTACT_USERNAME = os.environ.get("CONTACT_USERNAME", "")
+ADMIN_USER_ID = admin_bot.ADMIN_USER_ID
+CONTACT_USERNAME = admin_bot.CONTACT_USERNAME
 PUBLISH_INTERVAL = get_float_env("PUBLISH_INTERVAL", 1.5)
 PUBLISH_MAX_RETRIES = get_int_env("PUBLISH_MAX_RETRIES", 4)
 # F3: once a listing is claimed ('publishing'), how long before a crashed/stuck
@@ -108,7 +110,7 @@ BLOCKED_PLATFORM_CATEGORIES = [
 AI_CACHE_TTL_HOURS = get_float_env("AI_CACHE_TTL_HOURS", 48)
 # How long identical content stays blocked as a duplicate: a re-post of the
 # same listing within DEDUP_HOURS is skipped (content fingerprint + price).
-DEDUP_HOURS = get_int_env("DEDUP_HOURS", 8)
+DEDUP_HOURS = admin_bot.DEDUP_HOURS
 # RETENTION: rolling window. Every listing (published, skipped, pending review,
 # rejected, ...), skip entry, audit row, forward record and AI cache row older
 # than this is deleted, so the DB and every admin list only hold the last N
@@ -130,12 +132,6 @@ RETENTION_SWEEP_MINUTES = max(
 )
 # PENDING-MAX-AGE: Maximum lifetime for pending approval/review listings (4 hours default).
 PENDING_MAX_AGE_HOURS = get_float_env("PENDING_MAX_AGE_HOURS", 4)
-# REJECT-MEM: how long an admin REJECTION keeps blocking the same content.
-# Rejecting a post used to erase it from dedup memory entirely, so the very next
-# identical copy (the "two buyers, same minute, both published" case) walked
-# straight through. Rejections are a deliberate admin decision, so they block
-# like a publish does — just for a shorter, separate window.
-REJECT_MEMORY_MINUTES = get_int_env("REJECT_MEMORY_MINUTES", 180)
 # QUARANTINE: nothing is decided on arrival. A listing is inserted as 'held' and
 # the held-listings worker evaluates it. In fast mode (QUARANTINE_SECONDS=0, default),
 # the listing is immediately due upon arrival (<1ms) and processed in real time.
@@ -402,15 +398,11 @@ _in_flight_group_joins: set = set()
 # ---------------------------------------------------------------------------
 
 
-from pipeline.ingest import (  # noqa: F401  (re-exported state)
-    _processing_locks,
+from pipeline.ingest import (
     _supplier_cache_by_chat_id,
     _supplier_cache_by_username,
-    _supplier_neg_cache,
 )
-from pipeline.health import DEST_HEALTH_REPORT_SECONDS, STUCK_WORKER_ALERT_SECONDS  # noqa: F401
-from core.runtime import format_destination_health_report as _format_destination_health_report  # noqa: F401
-from core.runtime import check_can_write_to_destination, is_group_chat, leave_destination_chat  # noqa: F401
+from core.runtime import check_can_write_to_destination, leave_destination_chat  # noqa: F401
 
 _LAST_DEST_HEALTH_REPORT: float = 0.0
 from pipeline.health import (  # noqa: F401  (re-exported; implementation in pipeline/health.py)
@@ -428,22 +420,17 @@ from pipeline.health import (  # noqa: F401  (re-exported; implementation in pip
     _note_worker_failure,
     _clear_worker_failure,
     _stuck_workers,
-    _admin_chat_id,
     _alert_stuck_workers,
     _report_destination_health,
     _runtime_health_suffix,
 )
 from pipeline.evaluate import (  # noqa: F401  (re-exported; implementation in pipeline/evaluate.py)
     _supplier_label,
-    deterministic_fallback_publish_ok,
-    buy_auto_publish_ok,
-    auto_publish_ok,
     _evaluate_listing,
     process_edited_message,
     process_deleted_message,
 )
 from pipeline.publish import (  # noqa: F401  (re-exported; implementation in pipeline/publish.py)
-    header_emoji_for_listing,
     resolve_listing_header,
     _handle_unclaimed_auto_publish,
     publish_to_destination,
@@ -451,39 +438,27 @@ from pipeline.publish import (  # noqa: F401  (re-exported; implementation in pi
     _alert_admin_duplicate_at_publish,
     _alert_admin_on_published,
     enqueue_destination_forwardings,
-    _confirm_forward_on_destination,
     _drain_forward_queue,
 )
 from pipeline.ingest import (  # noqa: F401  (re-exported; implementation in pipeline/ingest.py)
-    zero_resolved_suppliers_alert_text,
     _warn_if_zero_suppliers_resolved,
     resolve_supplier_entities,
-    resolve_chat,
     invalidate_supplier_cache,
     resolve_supplier_for_event,
     handle_joined_destination_group,
     sync_destinations_from_forward_client,
     forwarding_worker,
-    _ProcessingLockEntry,
-    _acquire_processing_lock,
-    _release_processing_lock,
     process_supplier_message,
     run_backfill,
-    _process_supplier_message,
 )
 from pipeline.workers import (  # noqa: F401  (re-exported; implementation in pipeline/workers.py)
     supplier_resolution_worker,
-    _recover_stale_publish_claims,
-    _note_held_query_error,
-    _clear_held_query_error,
-    drain_held_listings,
     held_listings_worker,
     approved_listings_worker,
     health_check_worker,
     retention_worker,
     backup_worker,
     rephrase_unpublished,
-    _is_trusted_group_adder,
     attach_forward_client_listeners,
     _prewarm_dialogs_cache,
 )
@@ -897,6 +872,7 @@ async def main() -> None:
         if digest_task is not None:
             digest_task.cancel()
             pending_tasks.append(digest_task)
+        pending_tasks.extend(cancel_tracked_background_tasks())
         pending_tasks.extend(admin_bot.cancel_tracked_background_tasks())
         try:
             await asyncio.gather(*pending_tasks, return_exceptions=True)
