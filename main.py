@@ -398,72 +398,85 @@ _in_flight_group_joins: set = set()
 # ---------------------------------------------------------------------------
 
 
-from pipeline.ingest import (
-    _supplier_cache_by_chat_id,
-    _supplier_cache_by_username,
-)
+# Lazy re-exports (PEP 562): the split modules import this hub for shared
+# state/config, so importing them here at top level would be circular and
+# crash when a submodule is imported first. Names resolve on first access.
+_LAZY_REEXPORTS = {
+    "_supplier_cache_by_chat_id": ("pipeline.ingest", "_supplier_cache_by_chat_id"),
+    "_supplier_cache_by_username": ("pipeline.ingest", "_supplier_cache_by_username"),
+    "get_wake_held_worker": ("pipeline.health", "get_wake_held_worker"),
+    "wake_held_worker": ("pipeline.health", "wake_held_worker"),
+    "get_wake_approved_worker": ("pipeline.health", "get_wake_approved_worker"),
+    "wake_approved_worker": ("pipeline.health", "wake_approved_worker"),
+    "get_wake_forward_worker": ("pipeline.health", "get_wake_forward_worker"),
+    "wake_forward_worker": ("pipeline.health", "wake_forward_worker"),
+    "_wait_or_wake": ("pipeline.health", "_wait_or_wake"),
+    "_mark_activity": ("pipeline.health", "_mark_activity"),
+    "_mark_publish": ("pipeline.health", "_mark_publish"),
+    "_record_failure": ("pipeline.health", "_record_failure"),
+    "_mark_worker_heartbeat": ("pipeline.health", "_mark_worker_heartbeat"),
+    "_note_worker_failure": ("pipeline.health", "_note_worker_failure"),
+    "_clear_worker_failure": ("pipeline.health", "_clear_worker_failure"),
+    "_stuck_workers": ("pipeline.health", "_stuck_workers"),
+    "_alert_stuck_workers": ("pipeline.health", "_alert_stuck_workers"),
+    "_report_destination_health": ("pipeline.health", "_report_destination_health"),
+    "_runtime_health_suffix": ("pipeline.health", "_runtime_health_suffix"),
+    "_supplier_label": ("pipeline.evaluate", "_supplier_label"),
+    "_evaluate_listing": ("pipeline.evaluate", "_evaluate_listing"),
+    "process_edited_message": ("pipeline.evaluate", "process_edited_message"),
+    "process_deleted_message": ("pipeline.evaluate", "process_deleted_message"),
+    "resolve_listing_header": ("pipeline.publish", "resolve_listing_header"),
+    "_handle_unclaimed_auto_publish": ("pipeline.publish", "_handle_unclaimed_auto_publish"),
+    "publish_to_destination": ("pipeline.publish", "publish_to_destination"),
+    "_alert_admin_on_skip": ("pipeline.publish", "_alert_admin_on_skip"),
+    "_alert_admin_duplicate_at_publish": ("pipeline.publish", "_alert_admin_duplicate_at_publish"),
+    "_alert_admin_on_published": ("pipeline.publish", "_alert_admin_on_published"),
+    "enqueue_destination_forwardings": ("pipeline.publish", "enqueue_destination_forwardings"),
+    "_drain_forward_queue": ("pipeline.publish", "_drain_forward_queue"),
+    "_warn_if_zero_suppliers_resolved": ("pipeline.ingest", "_warn_if_zero_suppliers_resolved"),
+    "resolve_supplier_entities": ("pipeline.ingest", "resolve_supplier_entities"),
+    "invalidate_supplier_cache": ("pipeline.ingest", "invalidate_supplier_cache"),
+    "resolve_supplier_for_event": ("pipeline.ingest", "resolve_supplier_for_event"),
+    "handle_joined_destination_group": ("pipeline.ingest", "handle_joined_destination_group"),
+    "sync_destinations_from_forward_client": ("pipeline.ingest", "sync_destinations_from_forward_client"),
+    "forwarding_worker": ("pipeline.ingest", "forwarding_worker"),
+    "process_supplier_message": ("pipeline.ingest", "process_supplier_message"),
+    "run_backfill": ("pipeline.ingest", "run_backfill"),
+    "supplier_resolution_worker": ("pipeline.workers", "supplier_resolution_worker"),
+    "held_listings_worker": ("pipeline.workers", "held_listings_worker"),
+    "approved_listings_worker": ("pipeline.workers", "approved_listings_worker"),
+    "health_check_worker": ("pipeline.workers", "health_check_worker"),
+    "retention_worker": ("pipeline.workers", "retention_worker"),
+    "backup_worker": ("pipeline.workers", "backup_worker"),
+    "rephrase_unpublished": ("pipeline.workers", "rephrase_unpublished"),
+    "attach_forward_client_listeners": ("pipeline.workers", "attach_forward_client_listeners"),
+    "_prewarm_dialogs_cache": ("pipeline.workers", "_prewarm_dialogs_cache"),
+}
+
+
+def __getattr__(name):
+    try:
+        module_name, attr = _LAZY_REEXPORTS[name]
+    except KeyError:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}") from None
+    import importlib
+
+    value = getattr(importlib.import_module(module_name), attr)
+    globals()[name] = value
+    return value
+
+
+def __dir__():
+    return sorted(set(globals()) | set(_LAZY_REEXPORTS))
+
 from core.runtime import check_can_write_to_destination, leave_destination_chat  # noqa: F401
 
 _LAST_DEST_HEALTH_REPORT: float = 0.0
-from pipeline.health import (  # noqa: F401  (re-exported; implementation in pipeline/health.py)
-    get_wake_held_worker,
-    wake_held_worker,
-    get_wake_approved_worker,
-    wake_approved_worker,
-    get_wake_forward_worker,
-    wake_forward_worker,
-    _wait_or_wake,
-    _mark_activity,
-    _mark_publish,
-    _record_failure,
-    _mark_worker_heartbeat,
-    _note_worker_failure,
-    _clear_worker_failure,
-    _stuck_workers,
-    _alert_stuck_workers,
-    _report_destination_health,
-    _runtime_health_suffix,
-)
-from pipeline.evaluate import (  # noqa: F401  (re-exported; implementation in pipeline/evaluate.py)
-    _supplier_label,
-    _evaluate_listing,
-    process_edited_message,
-    process_deleted_message,
-)
-from pipeline.publish import (  # noqa: F401  (re-exported; implementation in pipeline/publish.py)
-    resolve_listing_header,
-    _handle_unclaimed_auto_publish,
-    publish_to_destination,
-    _alert_admin_on_skip,
-    _alert_admin_duplicate_at_publish,
-    _alert_admin_on_published,
-    enqueue_destination_forwardings,
-    _drain_forward_queue,
-)
-from pipeline.ingest import (  # noqa: F401  (re-exported; implementation in pipeline/ingest.py)
-    _warn_if_zero_suppliers_resolved,
-    resolve_supplier_entities,
-    invalidate_supplier_cache,
-    resolve_supplier_for_event,
-    handle_joined_destination_group,
-    sync_destinations_from_forward_client,
-    forwarding_worker,
-    process_supplier_message,
-    run_backfill,
-)
-from pipeline.workers import (  # noqa: F401  (re-exported; implementation in pipeline/workers.py)
-    supplier_resolution_worker,
-    held_listings_worker,
-    approved_listings_worker,
-    health_check_worker,
-    retention_worker,
-    backup_worker,
-    rephrase_unpublished,
-    attach_forward_client_listeners,
-    _prewarm_dialogs_cache,
-)
 
 async def main() -> None:
+    from pipeline.evaluate import _evaluate_listing
+    from pipeline.ingest import _supplier_cache_by_chat_id, _supplier_cache_by_username, _warn_if_zero_suppliers_resolved, forwarding_worker, resolve_supplier_entities, run_backfill
+    from pipeline.workers import approved_listings_worker, backup_worker, health_check_worker, held_listings_worker, rephrase_unpublished, retention_worker, supplier_resolution_worker
     enforce_process_umask()
     _validate_config()
     # MIGRATION-1: init_db is the only startup step that is not individually
@@ -553,6 +566,7 @@ async def main() -> None:
     if not MANUAL_MODE:
         @user_client.on(events.NewMessage)
         async def on_new_message(event):
+            from pipeline.ingest import process_supplier_message, resolve_supplier_for_event
             try:
                 supplier = await resolve_supplier_for_event(event)
                 if supplier:
@@ -567,6 +581,7 @@ async def main() -> None:
 
         @user_client.on(events.MessageEdited)
         async def on_message_edited(event):
+            from pipeline.evaluate import process_edited_message
             try:
                 await process_edited_message(user_client, event, bot_client)
             except asyncio.CancelledError:
@@ -576,6 +591,7 @@ async def main() -> None:
 
         @user_client.on(events.MessageDeleted)
         async def on_message_deleted(event):
+            from pipeline.evaluate import process_deleted_message
             try:
                 await process_deleted_message(event)
             except asyncio.CancelledError:
@@ -584,10 +600,12 @@ async def main() -> None:
                 logger.exception("Unhandled error processing deleted message")
 
     async def _start_admin_bot() -> None:
+        from pipeline.health import wake_approved_worker, wake_forward_worker
         nonlocal bot_client
         if BOT_TOKEN:
             try:
                 def _on_supplier_changed() -> None:
+                    from pipeline.ingest import invalidate_supplier_cache
                     invalidate_supplier_cache()
 
                 bot_client = await admin_bot.create_admin_bot_client()
@@ -672,6 +690,7 @@ async def main() -> None:
     forward_client: Optional[TelegramClient] = None
 
     async def _init_forward_client(s_name: str) -> Optional[TelegramClient]:
+        from pipeline.workers import _prewarm_dialogs_cache, attach_forward_client_listeners
         try:
             fc = TelegramClient(s_name, API_ID, API_HASH)
             await fc.connect()
