@@ -12,59 +12,58 @@ ACCESS_DENIED = "⛔ Unauthorized access."
 UNAUTHORIZED = "⛔ Unauthorized"
 UNKNOWN_ACTION = "Unknown action"
 CANCELLED = "Cancelled"
-BTN_HOME = "Home"
-BTN_BACK = "Back"
+BTN_HOME = "🏠 Home"
+BTN_BACK = "⬅ Back"
 BTN_CANCEL = "Cancel"
-BTN_NEXT = "Next"
+BTN_NEXT = "Next ➡"
+BTN_PREV = "⬅ Prev"
 NOT_FOUND_LISTING = "Listing not found."
 
 # ═══════════════════════════ HOME & NAVIGATION ═══════════════════════════
 HOME = "⚡ **Control Center**"
 HELP = (
-    "⚡ **Control Center**\n\n"
+    "❓ **Help**\n\n"
+    "Daily work lives on the Home screen buttons.\n\n"
+    "Core commands:\n"
+    "• /start · Home\n"
     "• /pending · Review queue\n"
-    "• /sources · Monitored channels\n"
-    "• {destinations} · Forward targets\n"
-    "• /status · System telemetry\n"
-    "• /published · Active posts\n"
-    "• /skipped · Dropped logs\n"
-    "• /headers · Custom emoji headers\n\n"
-    "⚙️ Commands:\n"
-    "• /desthealth · Check destination health & clean dead\n"
-    "• /setchannel @target\n"
-    "• /post 12\n"
-    "• /headers (tap ➕ to add)\n\n"
-    "⏸ All Stop / ▶ All Start — Pause or resume AUTOMATIC publishing only. "
+    "• /published · Published posts\n"
+    "• /sources · Monitored source channels\n"
+    "• /destinations · Forward target groups\n"
+    "• /status · Today\u2019s numbers + destination health\n\n"
+    "Settings (⚙️ on Home): Main Channel, Headers.\n"
+    "Headers: open Settings → Headers, tap ➕ Add Header to add one.\n\n"
+    "⏸ Pause stops AUTOMATIC publishing only. "
     "Manual Approve taps still publish immediately."
 )
-BTN_PAUSE = "⏸ All Stop"
-BTN_RESUME = "▶ All Start"
-PAUSE_ON = "⏸ **System Paused** — Auto-publishing stopped."
-PAUSE_OFF = "▶ **System Resumed** — Auto-publishing active."
-PAUSE_ANSWER_ON = "⏸ System paused"
-PAUSE_ANSWER_OFF = "▶ System resumed"
-BTN_ASLEEP = "💤 I'm Asleep"
-BTN_AWAKE = "☀️ I'm Awake"
+BTN_PAUSE = "⏸ Pause"
+BTN_RESUME = "▶ Resume"
+PAUSE_ON = "⏸ **Paused** — Auto-publishing stopped."
+PAUSE_OFF = "▶ **Resumed** — Auto-publishing active."
+PAUSE_ANSWER_ON = "⏸ Paused"
+PAUSE_ANSWER_OFF = "▶ Resumed"
+BTN_ASLEEP = "💤 Sleep"
+BTN_AWAKE = "☀️ Wake"
 ASLEEP_ON = "💤 **Asleep** — away footer enabled."
 ASLEEP_OFF = "☀️ **Awake** — footer disabled."
 ASLEEP_ANSWER_ON = "💤 Away mode on"
 ASLEEP_ANSWER_OFF = "☀️ Away mode off"
 
 # ═══════════════════════════ STATUS & REPORTS ═══════════════════════════
-STATUS_HEADER = "📊 **System Telemetry**\n\n"
+STATUS_HEADER = "📊 **Status — today (UTC)**\n\n"
 STATUS_TOTALS = (
-    "• Suppliers Active: `{active}`\n"
-    "• Processed: `{processed}`\n"
-    "• Published: `{published}`\n"
-    "• Pending: `{pending}`\n"
-    "• Skipped: `{skipped}`\n\n"
+    "• Sources active: `{active}`\n"
+    "• Listings captured today: `{processed}`\n"
+    "• Published today: `{published}`\n"
+    "• Pending now (whole queue): `{pending}`\n"
+    "• Skipped messages today (incl. non-listings): `{skipped}`\n\n"
 )
-STATUS_BY_SUPPLIER = "**By Supplier**\n{suppliers}\n\n"
+STATUS_BY_SUPPLIER = "**By Source (today)**\n{suppliers}\n\n"
 STATUS_BY_REASON = "**Skip Breakdown**\n{reasons}"
-STATUS_SUPPLIER_LINE = "• {name} — `{processed}` in / `{published}` pub / `{skipped}` skip"
+STATUS_SUPPLIER_LINE = "• {name} — `{processed}` listings / `{published}` published / `{skipped}` skipped msgs"
 STATUS_REASON_LINE = "• {reason}: `{count}`"
 STATUS_NONE = "• None"
-STATUS_PAUSED_BANNER = "⏸ **System Paused** — Auto-publishing stopped\n\n"
+STATUS_PAUSED_BANNER = "⏸ **Paused** — Auto-publishing stopped\n\n"
 
 # ═══════════════════════════ REVIEW CARD (PENDING) ═══════════════════════════
 REASONS = {
@@ -80,10 +79,11 @@ REVIEW_HEADER_NEXT = "📬 Next Review — Listing #{id}"
 REVIEW_HEADER_NEXT_POS = "📬 Next Review · {pos} — Listing #{id}"
 REVIEW_PRICE = "Price: DM"
 REVIEW_ACTIONS = "Approve → Publish  |  Skip → Later"
+REVIEW_AGE = "Age: {age}"
 REVIEW_CARD = (
     "{header}\n"
     + LINE + "\n"
-    "Supplier: {source}\n"
+    "Source: {source}\n"
     "Platform: {platform}\n"
     "{price}\n"
     + LINE + "\n"
@@ -103,8 +103,8 @@ BTN_SKIP_ALL = "⏭️ Skip All Pending"
 BTN_SKIP_ALL_YES = "⚠️ Yes, Skip All"
 SKIP_ALL_CONFIRM = "⚠️ **Skip all {count} pending listing(s)?**\n\nAll current pending items will be moved to skipped."
 SKIP_ALL_DONE = "⏭️ **Skipped {count} pending listing(s).**\nReview queue finished."
-BTN_VIEW_BUYER = "Source"
-BTN_VIEW_DEST = "Post"
+BTN_VIEW_BUYER = "Source ↗"
+BTN_VIEW_DEST = "Post ↗"
 
 # ═══════════════════════════ PREVIEW & EDITING ═══════════════════════════
 PREVIEW = "📄 **Preview of Listing #{id}**\n" + LINE + "\n{text}"
@@ -152,7 +152,7 @@ DUP_BURST = (
 )
 
 # ═══════════════════════════ SKIPPED LIST ═══════════════════════════
-SKIPPED_TITLE = "🚫 **Skipped posts** — tap a button to open a post:\n"
+SKIPPED_TITLE = "🚫 **Skipped** — tap one to see why before re-reviewing:\n"
 SKIPPED_DROPPED_INFO = "\n_({dropped} more recent skip(s) not re-reviewable — no listing linked.)_"
 SKIPPED_NONE_OPEN = "\n_None of the recent skips can be re-opened._"
 SKIPPED_EMPTY = "✅ No skipped messages logged."
@@ -160,15 +160,17 @@ SKIP_NOT_FOUND = "Skip not found or already processed."
 SKIP_INVALID = "Invalid skip ID."
 
 # ═══════════════════════════ PUBLISHED LIST & POST LOOKUP ═══════════════════════════
-PUBLISHED_TITLE = "✅ **Published Posts**\nTap to inspect:"
+PUBLISHED_TITLE = "✅ **Published**\n↗ buttons open Telegram. Sold asks first:"
 PUBLISHED_EMPTY = "📜 No published posts yet."
 BTN_SEARCH_POST = "Search Post"
 SEARCH_PROMPT = "🔍 Search post — send number (e.g. `12` or `/post 12`)."
 POST_USAGE = "Usage: `/post 12`"
 POST_NOT_FOUND = "❌ No published post found: `#{text}`."
 POST_NOT_NUMBER = "⚠️ Invalid post number `#{text}`. Send a number like `12`."
-POST_CARD = "**Post #{n}**\n" + LINE + "\nPlatform: {platform}\nSupplier: {source}"
+POST_CARD = "**Post #{n}**\n" + LINE + "\nPlatform: {platform}\nSource: {source}"
 BTN_SOLD = "Sold"
+BTN_SOLD_YES = "🔴 Yes, mark Sold"
+SOLD_CONFIRM = "🔴 **Mark post #{post} as SOLD?**\n\nThis replies in the main channel and deletes the forwarded copies from destination groups. It cannot be undone from here."
 SOLD_REPLY = "STOP post #{post} Already Got"
 SOLD_REPLY_PLATFORM = "STOP {platform} (post #{post}) Already Got"
 
@@ -344,7 +346,7 @@ SYNC_AUTO = "🔄 Auto-synced **{n}** destination(s)."
 # ═══════════════════════════ MAIN CHANNEL CONFIG ═══════════════════════════
 MAIN_CHANNEL_CARD = (
     "📢 **Main Destination Channel**\n\n"
-    "• Current: `{current}`\n\n"
+    "• Current: {current}\n\n"
     "Primary target for all approved posts.\n\n"
     "To change, send username (`@channel`), numeric ID (`-100...`), "
     "or forward any post from the new channel.\n\n"
@@ -384,8 +386,8 @@ HEADER_ADD_PROMPT = (
     "• No extra text or symbols\n\n"
     "/cancel to abort"
 )
-HEADER_DELETED = "🗑 Deleted **header #{id}**.\n\n"
-HEADER_DELETED_ANSWER = "🗑 Deleted header #{id}"
+HEADER_DELETED = "🗑 Deleted header.\n\n"
+HEADER_DELETED_ANSWER = "🗑 Header deleted"
 HEADER_GONE = "Header already removed."
 HEADER_NO_EMOJI = (
     "❌ **No Custom Emoji Detected**\n\n"
@@ -403,7 +405,7 @@ HEADER_STRAY = (
     "Send **only** the {need} custom emoji."
 )
 HEADER_SAVE_FAIL = "❌ Could not save header. Try again."
-HEADER_SAVED = "✅ Saved as **header #{n}**.\nPress the header to delete"
+HEADER_SAVED = "✅ Header saved ({n} in pool).\nTap a number to preview before deleting."
 
 # ═══════════════════════════ SYSTEM & STARTUP ALERTS ═══════════════════════════
 MANUAL_MODE_ONLINE = "🛠 **Manual mode online.** Ingestion and auto-publish paused."
@@ -426,16 +428,10 @@ HEALTH_STATUS = (
 
 # ═══════════════════════════ TELEGRAM BOT MENU ═══════════════════════════
 BOT_MENU = [
-    ("status", " Today's stats report"),
-    ("pending", "Pending approval listings"),
-    ("skipall", "Skip all pending listings"),
-    ("skipped", "Recently skipped messages"),
-    ("sources", " Manage monitored sources"),
-    ("published", "Published posts & channel links"),
-    ("headers", " Manage the custom-emoji WTB headers"),
-    ("setchannel", "Change or view main destination channel"),
-    ("desthealth", "Destination channels health check & clean"),
-    ("forwarders", " Manage forwarding accounts pool"),
-    ("post", " Look up a post by its number: /post 12"),
-    ("help", " Show buttons and shortcuts"),
+    ("start", "Home"),
+    ("pending", "Review queue"),
+    ("published", "Published posts"),
+    ("sources", "Monitored source channels"),
+    ("destinations", "Forward target groups"),
+    ("status", "Today's numbers + health"),
 ]

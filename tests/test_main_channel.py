@@ -61,17 +61,21 @@ class MainChannelConfigTests(unittest.TestCase):
         self.assertEqual(os.environ.get("DEST_CHANNEL"), "@dynamically_set")
         self.assertEqual(db.get_dest_channel(db_path=self._test_db), "@dynamically_set")
 
-    def test_bot_menu_contains_setchannel(self):
-        """BOT_MENU includes the setchannel command for Telegram client menu."""
+    def test_bot_menu_is_core_six(self):
+        """BOT_MENU is trimmed to the six core commands; /setchannel still
+        works as a typed command but is not in the menu."""
         commands = [c for c, _ in self.admin_bot.BOT_MENU]
-        self.assertIn("setchannel", commands)
+        self.assertEqual(commands, ["start", "pending", "published",
+                                    "sources", "destinations", "status"])
 
-    def test_destinations_buttons_has_main_channel_button(self):
-        """_destinations_buttons contains the Main Channel button."""
-        buttons = self.admin_bot._destinations_buttons([])
-        flat = [b for row in buttons for b in row]
-        main_btns = [b for b in flat if getattr(b, "data", None) in (b"mainchan:view", "mainchan:view")]
-        self.assertTrue(len(main_btns) > 0, "Main Channel button must exist in destinations view")
+    def test_main_channel_button_lives_in_settings(self):
+        """Main Channel moved from Destinations to Settings."""
+        flat = [b for row in self.admin_bot._destinations_buttons([]) for b in row]
+        self.assertNotIn(b"mainchan:view", [getattr(b, "data", None) for b in flat])
+        _text, buttons = self.admin_bot._settings_payload()
+        datas = [b.data for row in buttons for b in row]
+        self.assertIn(b"mainchan:view", datas)
+        self.assertIn(b"menu:headers", datas)
 
     def test_run_set_main_channel_flow_with_username(self):
         """_run_set_main_channel_flow sets channel and replies with confirmation."""

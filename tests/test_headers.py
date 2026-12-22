@@ -187,20 +187,20 @@ class TestCustomEmojiHeaders(unittest.TestCase):
         self.assertIn("headeradd", datas)
 
     def test_header_buttons_are_not_on_the_home_screens(self):
-        """Headers are command-only: /headers reaches the screen, but neither
-        home keyboard advertises it. A stale client-side keyboard must not be
-        the only way in, and Home should not carry a rarely-used button."""
+        """Headers live under Settings: Home carries Settings, not Headers
+        directly, and the reply keyboard is a single Home button."""
         import admin_bot
         reply_labels = [b.button.text for row in admin_bot._home_keyboard() for b in row]
         inline_datas = [b.data.decode() for row in admin_bot._home_inline_keyboard()
                         for b in row]
         self.assertNotIn(admin_bot.HEADERS_BTN, reply_labels)
         self.assertNotIn("home:headers", inline_datas)
-        # …and the other Home entries are all still there.
-        for label in ("⏳ Pending", "📋 Sources", "✅ Published", "🚫 Skipped",
-                      admin_bot.DESTINATIONS_BTN):
-            self.assertIn(label, reply_labels)
-        self.assertIn("home:pending", inline_datas)
+        self.assertEqual(reply_labels, ["🏠 Home"])
+        for data in ("home:pending", "home:published", "menu:sources",
+                      "menu:destinations", "home:skipped", "menu:status",
+                      "home:toggle", "home:sleep", "forwarders:view",
+                      "menu:settings"):
+            self.assertIn(data, inline_datas)
         # The command itself still works and is still registered in the bot menu.
         self.assertTrue(_re.search(admin_bot.HEADERS_ROUTE_RE, "/headers"))
 
@@ -220,7 +220,7 @@ class TestCustomEmojiHeaders(unittest.TestCase):
         and must not advertise a command that no longer exists."""
         import admin_bot
         text = admin_bot._help_text()
-        self.assertIn("/headers", text)
+        self.assertIn("Settings", text)
         self.assertNotIn("/addheader", text)
         self.assertIn("➕", text, "help must say the Add row is how you add one")
 

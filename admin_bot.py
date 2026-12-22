@@ -419,6 +419,9 @@ _LAZY_REEXPORTS = {
     "_home_inline_keyboard": ("admin.destinations_ui", "_home_inline_keyboard"),
     "_help_text": ("admin.destinations_ui", "_help_text"),
     "_status_report_text": ("admin.destinations_ui", "_status_report_text"),
+    "_settings_payload": ("admin.destinations_ui", "_settings_payload"),
+    "_status_buttons": ("admin.destinations_ui", "_status_buttons"),
+    "_main_channel_display": ("admin.destinations_ui", "_main_channel_display"),
     "_relative_time": ("admin.review", "_relative_time"),
     "_skipped_digest": ("admin.review", "_skipped_digest"),
     "_published_digest": ("admin.review", "_published_digest"),
@@ -479,8 +482,8 @@ def setup_admin_handlers(bot: TelegramClient) -> None:
 
     @bot.on(events.CallbackQuery)
     async def handle_callback(event):
-        from admin.destinations_ui import _help_text
-        from admin.ui import _home_keyboard, _message_delete_send
+        from admin.destinations_ui import _home_inline_keyboard, _home_text
+        from admin.ui import _message_delete_send
         logger.info(
             "CallbackQuery received: sender=%s data=%r",
             event.sender_id,
@@ -503,7 +506,7 @@ def setup_admin_handlers(bot: TelegramClient) -> None:
         # Stale V2 token fallback: reset to original menu
         if any(data_str.startswith(p) for p in ("nav:", "rev:", "dlv:", "src:", "skp:", "sys:", "post:")):
             await event.answer("Restoring menu...")
-            await _message_delete_send(event, _help_text(), buttons=_home_keyboard())
+            await _message_delete_send(event, _home_text(), buttons=_home_inline_keyboard())
             return
 
         # Domain callback handlers (admin/callbacks/); listings last because

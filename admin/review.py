@@ -87,7 +87,7 @@ def _published_digest(
     buttons = []
     for p in rows:
         post_num = p.get("post_number")
-        num_disp = f"#{post_num}" if post_num is not None else f"Listing {p.get('id')}"
+        num_disp = f"#{post_num} ↗" if post_num is not None else f"Listing {p.get('id')} ↗"
         src_disp = ab._pretty_source(p.get("supplier_username"), p.get("supplier_display_name"))
         if not src_disp or src_disp == "?":
             platform = (p.get("platform_name") or p.get("game_name") or "").title()
@@ -98,7 +98,7 @@ def _published_digest(
         if dest_url:
             row.append(Button.url(num_disp, dest_url))
         if src_url:
-            row.append(Button.url(src_disp, src_url))
+            row.append(Button.url(f"{src_disp} ↗", src_url))
         if p.get("published_message_id") and p.get("status") != "sold":
             row.append(Button.inline(ab.texts.BTN_SOLD, data=f"sold:{p['id']}"))
         if row:
@@ -151,6 +151,7 @@ async def _advance_review(bot: TelegramClient) -> None:
             await bot.send_message(
                 ab.ADMIN_USER_ID,
                 ab.texts.QUEUE_FINISHED,
+                buttons=ab._home_button_row(),
             )
         except Exception:
             logger.exception("Failed to send review-queue-finished notice")
@@ -170,7 +171,7 @@ async def _send_pending_page(event, bot, page: int = 0) -> None:
     total = ab.db.count_pending_listings()
     pending = ab.db.get_pending_listings(limit=1, offset=0)
     if not pending:
-        await event.reply(ab.texts.NO_PENDING_PAGE)
+        await event.reply(ab.texts.NO_PENDING_PAGE, buttons=ab._home_button_row())
         return
     ab._review_session_total = total
     ab._review_session_done = 0

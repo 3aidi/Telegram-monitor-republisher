@@ -17,7 +17,8 @@ async def handle(bot, event, data_str):
         return True
 
     if data_str == "fwdadd:start":
-        text = "Add Forwarder:"
+        text = ("👥 **Add Forwarder**\n\nLink another Telegram account to the forwarding pool. "
+                "QR is safest: scan it from that account's Telegram app. Phone login asks for a code (and 2FA if set); codes are deleted from chat after use.")
         buttons = [
             [Button.inline("QR Code", data="fwdadd:qr"), Button.inline("Phone", data="fwdadd:phone")],
             [Button.inline(ab.texts.BTN_CANCEL_X, data="wiz:cancel")],
@@ -102,6 +103,19 @@ async def handle(bot, event, data_str):
                 )
 
         ab._spawn_background(_watch_qr())
+        return True
+
+    if data_str == "fwdjoin:confirm":
+        await ab._message_delete_send(
+            event,
+            "👥 **Auto-Join Groups?**\n\nEvery connected forwarder account will try to join every destination group it is not in yet. "
+            "Joining many groups at once can trigger Telegram limits on those accounts.",
+            buttons=[
+                [Button.inline("Yes, auto-join", data="fwdjoin:all")],
+                [Button.inline(ab.texts.BTN_CANCEL, data="forwarders:view")],
+            ],
+            parse_mode="markdown",
+        )
         return True
 
     if data_str == "fwdjoin:all":

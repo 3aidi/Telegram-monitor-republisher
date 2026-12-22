@@ -139,6 +139,26 @@ def count_skipped_listings(db_path: Optional[str] = None) -> int:
         row = conn.execute("SELECT COUNT(*) AS c FROM skips").fetchone()
         return int(row["c"])
 
+def get_skip_by_id(skip_id: int, db_path: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """One skip row joined with supplier + linked listing, or None."""
+    with db_session(db_path) as conn:
+        row = conn.execute(
+            """
+            SELECT k.id as skip_id, k.supplier_id, k.message_id, k.reason,
+                   k.raw_text, k.timestamp, s.channel_username, s.display_name,
+                   l.id as listing_id, l.status as listing_status,
+                   l.created_at as listing_created_at
+            FROM skips k
+            LEFT JOIN suppliers s ON k.supplier_id = s.id
+            LEFT JOIN listings l ON l.supplier_id = k.supplier_id
+                                AND l.source_message_id = k.message_id
+            WHERE k.id = ?
+            """,
+            (skip_id,),
+        ).fetchone()
+        return dict(row) if row else None
+
+
 def reopen_skipped(
     skip_id: int, db_path: Optional[str] = None
 ) -> Optional[Dict[str, Any]]:

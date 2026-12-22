@@ -42,6 +42,25 @@ async def handle(bot, event, data_str):
             await ab._edit_destination_menu(event, refreshed)
         return True
 
+    destjoin_ask = re.match(r"^destjoin:(\d+)$", data_str)
+    if destjoin_ask:
+        did = int(destjoin_ask.group(1))
+        d = ab.db.get_destination_by_id(did)
+        if not d:
+            await event.answer(ab.texts.DEST_NOT_FOUND, alert=True)
+            return True
+        label = ab._destination_label(d)
+        await ab._message_delete_send(
+            event,
+            f"🚀 **Sync accounts into {ab._esc_md(label)}?**\n\nEvery connected forwarder will try to join this group now.",
+            buttons=[
+                [Button.inline("Yes, sync", data=f"destjoin_yes:{did}")],
+                [Button.inline(ab.texts.BTN_CANCEL, data=f"dest:{did}")],
+            ],
+            parse_mode="markdown",
+        )
+        return True
+
     destlink_match = re.match(r"^destlink:(\d+)$", data_str)
     if destlink_match:
         did = int(destlink_match.group(1))
@@ -65,7 +84,7 @@ async def handle(bot, event, data_str):
         await ab._message_delete_send(event, prompt_text, buttons=buttons, parse_mode="markdown")
         return True
 
-    destjoin_match = re.match(r"^destjoin:(\d+)$", data_str)
+    destjoin_match = re.match(r"^destjoin_yes:(\d+)$", data_str)
     if destjoin_match:
         did = int(destjoin_match.group(1))
         d = ab.db.get_destination_by_id(did)
@@ -110,7 +129,7 @@ async def handle(bot, event, data_str):
             ab.texts.DEST_DELETE_ASK.format(name=ab._destination_markup(ab._destination_label(d), d.get('chat_id'))),
             buttons=[
                 [Button.inline(ab.texts.BTN_DELETE_YES, data=f"destdelyes:{did}")],
-                [Button.inline(ab.texts.BTN_CANCEL_X, data="wiz:cancel")],
+                [Button.inline(ab.texts.BTN_CANCEL_X, data=f"dest:{did}")],
             ],
         )
         return True
@@ -154,7 +173,7 @@ async def handle(bot, event, data_str):
             ab.ADMIN_USER_ID,
             ab._destinations_menu_text(destinations),
             buttons=ab._destinations_buttons(destinations),
-            parse_mode=None,
+            parse_mode="markdown",
         )
         return True
 
@@ -172,7 +191,7 @@ async def handle(bot, event, data_str):
         )
         buttons = [
             [Button.inline(f"Yes, Delete All Dead ({count})", data="destdel:confirm_dead")],
-            [Button.inline(ab.texts.BTN_CANCEL_X, data="wiz:cancel")],
+            [Button.inline(ab.texts.BTN_CANCEL_X, data="desthealth:view")],
         ]
         await ab._message_delete_send(event, text, buttons=buttons, parse_mode="html")
         return True
@@ -221,8 +240,8 @@ async def handle(bot, event, data_str):
         text = ab.format_destination_health_report(rows)
         dead = [r for r in rows if r.get("is_dead")]
         health_btns = [
-            [Button.inline("📋 View Destinations", data="menu:destinations")],
-            [Button.inline("🔄 Refresh", data="desthealth:view"), Button.inline("👥 Forwarders", data="forwarders:view")],
+            [Button.inline("⬅ Back to Status", data="menu:status")],
+            [Button.inline("🔄 Refresh", data="desthealth:view")],
             [Button.inline(ab.texts.BTN_HOME, data="menu:home")],
         ]
         if not text:
@@ -367,11 +386,11 @@ async def handle(bot, event, data_str):
         return True
 
     if data_str == "mainchan:view":
-        current = ab.get_dest_channel()
-        text = ab.texts.MAIN_CHANNEL_CARD.format(current=current or "(None)")
+        destinations = await ab.db.run_async(ab.db.get_destination_health)
+        text = ab.texts.MAIN_CHANNEL_CARD.format(current=ab._main_channel_display(destinations))
         buttons = [
             [Button.inline("Change Main Channel", data="mainchan:edit")],
-            [Button.inline(ab.texts.BTN_BACK, data="menu:destinations")],
+            [Button.inline(ab.texts.BTN_BACK, data="menu:settings")],
         ]
         await ab._message_delete_send(event, text, buttons=buttons, parse_mode="markdown")
         return True

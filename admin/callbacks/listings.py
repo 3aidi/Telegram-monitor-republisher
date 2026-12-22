@@ -119,6 +119,38 @@ async def handle(bot, event, data_str):
         except ValueError:
             await event.answer(ab.texts.SKIP_INVALID, alert=True)
             return True
+        skip = ab.db.get_skip_by_id(skip_id)
+        if not skip or not skip.get("listing_id"):
+            await event.answer(ab.texts.SKIP_NOT_FOUND, alert=True)
+            return True
+        reason = str(skip.get("reason") or "unknown").replace("_", " ")
+        src = ab._esc_md(ab._pretty_source(skip.get("channel_username"), skip.get("display_name")))
+        age = ab._relative_time(skip.get("timestamp"))
+        warn = (
+            f"⚠️ **This listing was skipped**\n\n"
+            f"• Reason: {reason}\n"
+            f"• Source: {src}\n"
+            + (f"• Skipped: {age}\n" if age else "")
+            + "\nReviewing it puts it back in the pending queue with a live Approve button. "
+              "Check it is not expired or a duplicate first."
+        )
+        await ab._message_delete_send(
+            event,
+            warn,
+            buttons=[
+                [Button.inline("📬 Review anyway", data=f"reskip_yes:{skip_id}")],
+                [Button.inline(ab.texts.BTN_BACK, data="home:skipped")],
+            ],
+            parse_mode="markdown",
+        )
+        return True
+
+    if data_str.startswith("reskip_yes:"):
+        try:
+            skip_id = int(data_str.split(":", 1)[1])
+        except ValueError:
+            await event.answer(ab.texts.SKIP_INVALID, alert=True)
+            return True
         reopened = await ab.db.run_async(ab.db.reopen_skipped, skip_id)
         if not reopened:
             await event.answer(ab.texts.SKIP_NOT_FOUND, alert=True)
@@ -130,9 +162,6 @@ async def handle(bot, event, data_str):
             actor_id=event.sender_id,
             detail=f"skip #{skip_id}",
         )
-        # Delete the tapped message — whether it's one of the new per-skip
-        # cards or the aggregated /skipped list (that whole list goes away,
-        # which is the accepted tradeoff for never leaving stale screens).
         try:
             await event.delete()
         except Exception:
@@ -220,7 +249,25 @@ async def handle(bot, event, data_str):
     sold_match = re.match(r"^sold:(\d+)$", data_str)
     if sold_match:
         lid = int(sold_match.group(1))
-        await ab._execute_sold(event, listing_id=lid)
+        listing = ab.db.get_listing_by_id(lid)
+        if not listing:
+            await event.answer(ab.texts.NOT_FOUND_LISTING, alert=True)
+            return True
+        post_num = listing.get("post_number") or lid
+        await ab._message_delete_send(
+            event,
+            ab.texts.SOLD_CONFIRM.format(post=post_num),
+            buttons=[
+                [Button.inline(ab.texts.BTN_SOLD_YES, data=f"sold_yes:{lid}")],
+                [Button.inline(ab.texts.BTN_CANCEL, data="home:published")],
+            ],
+            parse_mode="markdown",
+        )
+        return True
+
+    sold_yes_match = re.match(r"^sold_yes:(\d+)$", data_str)
+    if sold_yes_match:
+        await ab._execute_sold(event, listing_id=int(sold_yes_match.group(1)))
         return True
 
     if data_str.startswith("sold_info:"):

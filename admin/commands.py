@@ -10,11 +10,37 @@ import admin_bot as ab
 logger = logging.getLogger("admin_bot")
 
 def register(bot, check_admin):
-    @bot.on(events.NewMessage(pattern=r"^(?:/start|/help|/home|/menu|🏠 Home|❓ Help)"))
+    @bot.on(events.NewMessage(pattern=r"^(?:/start|/home|/menu|🏠 Home)$"))
     async def handle_start(event):
         if not await check_admin(event):
             return
-        await event.reply(ab._help_text(), buttons=ab._home_keyboard())
+        await event.reply(
+            ab._home_text(), buttons=ab._home_inline_keyboard(), parse_mode="markdown"
+        )
+
+    @bot.on(events.NewMessage(pattern=r"^(?:/help|❓ Help)$"))
+    async def handle_help(event):
+        if not await check_admin(event):
+            return
+        await event.reply(
+            ab._help_text(), buttons=ab._home_button_row(), parse_mode="markdown"
+        )
+
+    @bot.on(events.NewMessage(pattern=r"^/cancel$"))
+    async def handle_cancel(event):
+        if not await check_admin(event):
+            return
+        wiz = ab._wizard_state.pop(ab.ADMIN_USER_ID, None)
+        if wiz and wiz.get("prompt_message_id"):
+            try:
+                await bot.delete_messages(ab.ADMIN_USER_ID, [wiz["prompt_message_id"]])
+            except Exception:
+                pass
+        if wiz and wiz.get("step") == "edit" and wiz.get("listing_id"):
+            ab._drafts.pop(wiz["listing_id"], None)
+        await event.reply(
+            ab.texts.CANCELLED, buttons=ab._home_button_row(), parse_mode="markdown"
+        )
 
     @bot.on(events.NewMessage(pattern=r"^(?:/suppliers|/sources|📋 Sources)"))
     async def handle_suppliers(event):
@@ -54,7 +80,7 @@ def register(bot, check_admin):
             parse_mode="markdown",
         )
 
-    @bot.on(events.NewMessage(pattern=r"^(?:/pause|/resume|⏸ All Stop|▶ All Start)$"))
+    @bot.on(events.NewMessage(pattern=r"^(?:/pause|/resume|⏸ All Stop|▶ All Start|⏸ Pause|▶ Resume)$"))
     async def handle_pause_toggle(event):
         if not await check_admin(event):
             return
@@ -63,18 +89,18 @@ def register(bot, check_admin):
         state_label = ab.texts.PAUSE_ON if not paused else ab.texts.PAUSE_OFF
         await event.reply(
             state_label,
-            buttons=ab._home_keyboard(),
+            buttons=ab._home_inline_keyboard(),
             parse_mode="markdown",
         )
 
-    @bot.on(events.NewMessage(pattern=r"^(?:💤 I'm Asleep|☀️ I'm Awake)$"))
+    @bot.on(events.NewMessage(pattern=r"^(?:💤 I'm Asleep|☀️ I'm Awake|💤 Sleep|☀️ Wake)$"))
     async def handle_asleep_toggle(event):
         if not await check_admin(event):
             return
         asleep = ab.db.is_buyer_asleep()
         await ab.db.run_async(ab.db.set_buyer_asleep, not asleep)
         state_label = ab.texts.ASLEEP_ON if not asleep else ab.texts.ASLEEP_OFF
-        await event.reply(state_label, buttons=ab._home_keyboard(), parse_mode="markdown")
+        await event.reply(state_label, buttons=ab._home_inline_keyboard(), parse_mode="markdown")
 
     @bot.on(events.NewMessage(pattern=r"^/addsupplier(?:\s+(.+))?"))
     async def handle_add_supplier(event):
@@ -126,7 +152,7 @@ def register(bot, check_admin):
         await event.reply(
             ab._destinations_menu_text(destinations),
             buttons=ab._destinations_buttons(destinations),
-            parse_mode=None,
+            parse_mode="markdown",
         )
 
     @bot.on(events.NewMessage(pattern=r"^/syncdestinations\b"))
@@ -242,7 +268,7 @@ def register(bot, check_admin):
     async def handle_status(event):
         if not await check_admin(event):
             return
-        await event.reply(ab._status_report_text(), buttons=ab._home_keyboard())
+        await event.reply(ab._status_report_text(), buttons=ab._status_buttons(), parse_mode="markdown")
 
     @bot.on(events.NewMessage(pattern=r"^(?:/pending|⏳ Pending|/review|⏳ Review)"))
     async def handle_pending(event):
@@ -257,7 +283,7 @@ def register(bot, check_admin):
         arg = (event.pattern_match.group(1) or "").strip().lower()
         count = ab.db.count_pending_listings()
         if count == 0:
-            await event.reply(ab.texts.NO_PENDING_PAGE)
+            await event.reply(ab.texts.NO_PENDING_PAGE, buttons=ab._home_button_row())
             return
         if arg == "confirm":
             skipped_count = await ab.db.run_async(
@@ -339,7 +365,20 @@ def register(bot, check_admin):
                 buttons=ab._home_keyboard(),
             )
             return
-        await ab._execute_sold(event, post_number=int(arg))
+        post = ab.db.get_post_by_number(int(arg))
+        if not post:
+            await event.reply(
+                ab.texts.SOLD_NOT_FOUND.format(post=arg), buttons=ab._home_button_row()
+            )
+            return
+        await event.reply(
+            ab.texts.SOLD_CONFIRM.format(post=post.get("post_number") or arg),
+            buttons=[
+                [Button.inline(ab.texts.BTN_SOLD_YES, data=f"sold_yes:{post['id']}")],
+                [Button.inline(ab.texts.BTN_CANCEL, data="menu:home")],
+            ],
+            parse_mode="markdown",
+        )
 
     @bot.on(events.NewMessage(pattern=r"^/setseq(?:[ \t]+(\d+))?"))
     async def handle_setseq(event):
@@ -418,8 +457,8 @@ def register(bot, check_admin):
         text = ab.format_destination_health_report(rows)
         dead = [r for r in rows if r.get("is_dead")]
         health_btns = [
-            [Button.inline("📋 View Destinations", data="menu:destinations")],
-            [Button.inline("🔄 Refresh", data="desthealth:view"), Button.inline("👥 Forwarders", data="forwarders:view")],
+            [Button.inline("⬅ Back to Status", data="menu:status")],
+            [Button.inline("🔄 Refresh", data="desthealth:view")],
             [Button.inline(ab.texts.BTN_HOME, data="menu:home")],
         ]
         if not text:
