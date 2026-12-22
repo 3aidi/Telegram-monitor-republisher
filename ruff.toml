@@ -11,3 +11,5 @@ exclude = ["venv", "venv_check_ruff", ".opencode", ".git", "__pycache__"]
 "storage/db.py" = ["F401", "F403"]
 # Tests assign listing/destination ids they do not always assert on.
 "test_system.py" = ["F841"]
+# Split test modules star-import shared fixtures from tests/_common.
+"tests/*.py" = ["F841", "F403", "F405", "F401"]
