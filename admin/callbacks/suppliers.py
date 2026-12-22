@@ -120,7 +120,7 @@ async def handle(bot, event, data_str):
             event,
             ab.texts.SOURCE_DELETE_ASK.format(name=handle),
             buttons=[
-                [Button.inline(ab.texts.BTN_DELETE_YES, data=f"del:yes:{sid}")],
+                [Button.inline(ab.texts.BTN_DELETE_YES, data=f"del:yes:{sid}", style="danger")],
                 [Button.inline(ab.texts.BTN_CANCEL_X, data=f"sup:{sid}")],
             ],
         )

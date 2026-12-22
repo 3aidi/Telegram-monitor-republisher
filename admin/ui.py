@@ -1,5 +1,6 @@
 """Admin UI helpers: headers, home keyboard, buttons, formatting."""
 
+import html
 import logging
 import re
 from typing import Dict, List, Optional, Tuple
@@ -99,10 +100,10 @@ def _headers_menu_payload(headers: List[dict], prefix_note: str = "") -> Tuple[s
         text = (f"{prefix_note}\n\n" if prefix_note else "") + ab.texts.HEADERS_EMPTY.format(n=ab.HEADER_EMOJI_COUNT)
         return text, []
 
-    s = "s" if len(headers) != 1 else ""
     # Display numbers are positions (1..N), never raw DB ids, so deletions
     # never leave gaps like "#8 missing".
-    header_title = f"🅰 Headers ({len(headers)} header{s} saved)\n{ab.texts.LINE}\n"
+    s = "s" if len(headers) != 1 else ""
+    header_title = f"🅰 Headers · {len(headers)} header{s} saved\n\n"
     full_prefix = f"{prefix_note}\n\n{header_title}" if prefix_note else header_title
 
     parts = [full_prefix]
@@ -129,7 +130,7 @@ def _headers_menu_payload(headers: List[dict], prefix_note: str = "") -> Tuple[s
         parts.append("\n")
         cursor += _utf16_len("\n")
 
-    footer = f"{ab.texts.LINE}\nTap a number to preview before deleting:"
+    footer = "\nTap a number to preview before deleting:"
     parts.append(footer)
     return "".join(parts), entities
 
@@ -137,7 +138,7 @@ def _headers_menu_payload(headers: List[dict], prefix_note: str = "") -> Tuple[s
 def _headers_buttons(headers: List[dict], undo_header_id: Optional[int] = None) -> List[List[object]]:
     """Add button, position-numbered header buttons, back to Settings/Home."""
     buttons: List[List[object]] = [
-        [Button.inline("➕ Add Header", data="headeradd")]
+        [Button.inline("➕ Add Header", data="headeradd", style="primary")]
     ]
     if undo_header_id:
         buttons.append([Button.inline("↩ Undo delete", data=f"undoheader:{undo_header_id}")])
@@ -216,7 +217,7 @@ def _channel_view_buttons(listing: dict) -> List[List[object]]:
         row.append(Button.url(ab.texts.BTN_VIEW_DEST, dest_url))
     buttons = [row] if row else []
     if listing.get("published_message_id") and listing.get("status") != "sold":
-        buttons.append([Button.inline(ab.texts.BTN_SOLD, data=f"sold:{listing['id']}")])
+        buttons.append([Button.inline(ab.texts.BTN_SOLD, data=f"sold:{listing['id']}", style="danger")])
     return buttons
 
 
@@ -256,31 +257,32 @@ async def _message_delete_send(
 
 
 def _listing_action_buttons(listing: dict) -> List[List[object]]:
-    """Inline actions shown with a preview: pending ones can be edited, then
-    approved or skipped. A 'View in Buyer channel' link is appended when the
-    source post resolves to a t.me URL."""
+    """Inline actions shown with a preview, grouped by job: Approve (green)
+    + Skip first, Edit + Source second; the published Post link and the red
+    Sold button follow when they apply. Failed listings get no actions."""
     listing_id = listing["id"]
-    status = listing["status"]
-    if status in ("failed", "error"):
-        buttons = []
-    elif status in ("pending_approval", "pending_review"):
-        buttons = [
-            [
-                Button.inline(ab.texts.BTN_EDIT, data=f"edit:{listing_id}"),
-                Button.inline(ab.texts.BTN_APPROVE, data=f"approve:{listing_id}"),
-                Button.inline(ab.texts.BTN_SKIP, data=f"skip:{listing_id}"),
-            ],
+    if listing.get("status") in ("failed", "error"):
+        return []
+    buttons: List[List[object]] = [
+        [
+            Button.inline(ab.texts.BTN_APPROVE, data=f"approve:{listing_id}", style="success"),
+            Button.inline(ab.texts.BTN_SKIP, data=f"skip:{listing_id}"),
         ]
-    else:
-        buttons = [
-            [
-                Button.inline(ab.texts.BTN_EDIT, data=f"edit:{listing_id}"),
-                Button.inline(ab.texts.BTN_APPROVE, data=f"approve:{listing_id}"),
-                Button.inline(ab.texts.BTN_SKIP, data=f"skip:{listing_id}"),
-            ]
-        ]
-    buttons.extend(_channel_view_buttons(listing))
+    ]
+    edit_row: List[object] = [Button.inline(ab.texts.BTN_EDIT, data=f"edit:{listing_id}")]
+    src_url = _source_url(listing)
+    if src_url:
+        edit_row.append(Button.url(ab.texts.BTN_VIEW_BUYER, src_url))
+    buttons.append(edit_row)
+    dest_url = _destination_url(listing)
+    if dest_url:
+        buttons.append([Button.url(ab.texts.BTN_VIEW_DEST, dest_url)])
+    if listing.get("published_message_id") and listing.get("status") != "sold":
+        buttons.append(
+            [Button.inline(ab.texts.BTN_SOLD, data=f"sold:{listing_id}", style="danger")]
+        )
     return buttons
+
 
 def _esc_md(text: Optional[str]) -> str:
     """Escape legacy-Markdown metacharacters in a dynamic value (MD-1).
@@ -295,6 +297,14 @@ def _esc_md(text: Optional[str]) -> str:
     for ch in ("\\", "_", "*", "[", "`"):
         out = out.replace(ch, "\\" + ch)
     return out
+
+
+def _esc_html(text: Optional[str]) -> str:
+    """Escape a dynamic value for parse_mode='html' screens (quote panels).
+
+    Counterpart of _esc_md: names/content interpolated into HTML messages
+    must not break tags or inject markup. Button labels never need this."""
+    return html.escape(str(text or ""), quote=False)
 
 
 def _pretty_source(username: Optional[str], display_name: Optional[str] = None) -> str:

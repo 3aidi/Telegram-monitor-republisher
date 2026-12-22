@@ -13,14 +13,24 @@ logger = logging.getLogger("admin_bot")
 async def handle(bot, event, data_str):
     if data_str == "forwarders:view":
         text, buttons = await ab._forwarders_menu_payload()
-        await ab._message_delete_send(event, text, buttons=buttons, parse_mode="markdown")
+        await ab._message_delete_send(event, text, buttons=buttons, parse_mode="html")
+        return True
+
+    # Variant A remove picker: "fwdremove" opens it, "fwdremove:page:<n>"
+    # paginates (same shape as the other list nav rows). Rows reuse the
+    # existing fwddel:<id> confirmation unchanged.
+    picker_match = re.match(r"^fwdremove(?::page:(\d+))?$", data_str)
+    if picker_match:
+        page = int(picker_match.group(1) or 0)
+        text, buttons = await ab._forwarders_remove_picker_payload(page)
+        await ab._message_delete_send(event, text, buttons=buttons, parse_mode="html")
         return True
 
     if data_str == "fwdadd:start":
         text = ("👥 **Add Forwarder**\n\nLink another Telegram account to the forwarding pool. "
                 "QR is safest: scan it from that account's Telegram app. Phone login asks for a code (and 2FA if set); codes are deleted from chat after use.")
         buttons = [
-            [Button.inline("QR Code", data="fwdadd:qr"), Button.inline("Phone", data="fwdadd:phone")],
+            [Button.inline("📷 QR Code", data="fwdadd:qr", style="primary"), Button.inline("📱 Phone", data="fwdadd:phone")],
             [Button.inline(ab.texts.BTN_CANCEL_X, data="wiz:cancel")],
         ]
         await ab._message_delete_send(
@@ -88,7 +98,7 @@ async def handle(bot, event, data_str):
                         ab.ADMIN_USER_ID,
                         "QR expired.",
                         buttons=[
-                            [Button.inline("Retry QR", data="fwdadd:qr")],
+                            [Button.inline("📷 Retry QR", data="fwdadd:qr", style="primary")],
                             [Button.inline(ab.texts.BTN_CANCEL_X, data="wiz:cancel")],
                         ],
                     )
@@ -111,7 +121,7 @@ async def handle(bot, event, data_str):
             "👥 **Auto-Join Groups?**\n\nEvery connected forwarder account will try to join every destination group it is not in yet. "
             "Joining many groups at once can trigger Telegram limits on those accounts.",
             buttons=[
-                [Button.inline("Yes, auto-join", data="fwdjoin:all")],
+                [Button.inline("✅ Yes, auto-join", data="fwdjoin:all", style="success")],
                 [Button.inline(ab.texts.BTN_CANCEL, data="forwarders:view")],
             ],
             parse_mode="markdown",
@@ -162,7 +172,7 @@ async def handle(bot, event, data_str):
             f"It will be disconnected and removed from the cascading pool."
         )
         buttons = [
-            [Button.inline("Yes, Remove", data=f"fwddelyes:{aid}")],
+            [Button.inline("🗑 Yes, Remove", data=f"fwddelyes:{aid}", style="danger")],
             [Button.inline(ab.texts.BTN_CANCEL_X, data="forwarders:view")],
         ]
         await ab._message_delete_send(event, text, buttons=buttons, parse_mode="markdown")
@@ -190,6 +200,6 @@ async def handle(bot, event, data_str):
             await ab.db.run_async(ab.db.delete_forward_account, aid)
             await event.answer("🗑️ Forwarder account removed.")
         text, buttons = await ab._forwarders_menu_payload()
-        await ab._message_delete_send(event, text, buttons=buttons, parse_mode="markdown")
+        await ab._message_delete_send(event, text, buttons=buttons, parse_mode="html")
         return True
     return False

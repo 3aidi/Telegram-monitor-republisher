@@ -385,14 +385,17 @@ class TestDestinationsForwarding(unittest.TestCase):
                          ["🟢 **OTC\\_Market\\_Binance**", "Status: Active",
                           "ID: [@otc_market_binance](https://t.me/otc_market_binance)"])
         rows = out["buttons"]
-        self.assertEqual(rows[0][0].text, "Open Chat")
+        self.assertEqual(rows[0][0].text, "↗ Open Chat")
         self.assertEqual(rows[0][0].url, "https://t.me/otc_market_binance")
         # Pause/Resume, Delete and Back keep their exact callback data.
         cbs = [b.data.decode() for r in rows for b in r
                if getattr(b, "data", None) is not None]
         self.assertEqual(cbs, ["desttoggle:7", "destdel:7", "menu:destinations"])
+        # Open+Pause share row 1; Delete (red) and Back follow.
+        self.assertEqual(rows[0][1].text, "Pause")
         self.assertEqual([r[0].text for r in rows[1:]],
-                         ["Pause", "Delete Permanently", "⬅ Back"])
+                         ["🗑 Delete Permanently", "⬅ Back"])
+        self.assertTrue(rows[1][0].style.bg_danger)
 
         # Private destination: no link row, plain numeric ID, same callbacks.
         out = asyncio.run(render(dict(base, chat_id="-1001234567890", active=0)))
@@ -404,7 +407,7 @@ class TestDestinationsForwarding(unittest.TestCase):
                          "a private destination must not be given a t.me link")
         cbs = [b.data.decode() for r in out["buttons"] for b in r
                if getattr(b, "data", None) is not None]
-        self.assertEqual(cbs, ["desttoggle:7", "destdel:7", "destlink:7", "menu:destinations"])
+        self.assertEqual(cbs, ["desttoggle:7", "destlink:7", "destdel:7", "menu:destinations"])
         self.assertEqual(out["buttons"][0][0].text, "Resume")
 
     def test_destination_health_report_links_usernames_not_numeric_ids(self):

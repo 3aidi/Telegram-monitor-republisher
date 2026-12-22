@@ -725,7 +725,7 @@ class TestPhase5Handlers(unittest.TestCase):
             lid = self._add_listing(status="pending_approval")
             ev = await _dispatch_message(self.bot, "/pending", self.ADMIN)
             self.assertTrue(
-                any(m["text"].startswith("📬 1/1 ") for m in self.bot.sent),
+                any("📬 1/1 " in m["text"] for m in self.bot.sent),
                 "review card header must carry the queue position",
             )
             self.assertFalse(
@@ -758,7 +758,7 @@ class TestPhase5Handlers(unittest.TestCase):
             lid = self._add_listing(status="pending_approval")
             await _dispatch_callback(self.bot, "home:pending", self.ADMIN)
             self.assertTrue(
-                any(m["text"].startswith("📬 1/1 ") for m in self.bot.sent),
+                any("📬 1/1 " in m["text"] for m in self.bot.sent),
                 "review card header must carry the queue position",
             )
             self.assertFalse(
@@ -779,7 +779,7 @@ class TestPhase5Handlers(unittest.TestCase):
             lid = self._add_listing(status="pending_approval")
             await _dispatch_callback(self.bot, "pend:page:0", self.ADMIN)
             self.assertTrue(
-                any(m["text"].startswith("📬 1/1 ") for m in self.bot.sent),
+                any("📬 1/1 " in m["text"] for m in self.bot.sent),
                 "review card header must carry the queue position",
             )
             self.assertFalse(
@@ -1368,19 +1368,19 @@ class TestPhase5Handlers(unittest.TestCase):
             ]
             await _dispatch_message(self.bot, "/pending", self.ADMIN)
             self.assertTrue(
-                any(m["text"].startswith("📬 1/4 ") for m in self.bot.sent),
+                any("📬 1/4 " in m["text"] for m in self.bot.sent),
                 "entry card must show its position in the queue",
             )
 
             await _dispatch_callback(self.bot, f"skip:{lids[0]}", self.ADMIN)
             self.assertTrue(
-                any(m["text"].startswith("📬 Next Review · 2/4 ") for m in self.bot.sent),
+                any("📬 Next Review · 2/4 " in m["text"] for m in self.bot.sent),
                 "after one decision the next card must show an incremented position",
             )
 
             await _dispatch_callback(self.bot, f"skip:{lids[1]}", self.ADMIN)
             self.assertTrue(
-                any(m["text"].startswith("📬 Next Review · 3/4 ") for m in self.bot.sent),
+                any("📬 Next Review · 3/4 " in m["text"] for m in self.bot.sent),
                 "position must keep incrementing as the inbox advances",
             )
 

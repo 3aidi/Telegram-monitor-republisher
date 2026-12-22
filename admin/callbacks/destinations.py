@@ -54,7 +54,7 @@ async def handle(bot, event, data_str):
             event,
             f"🚀 **Sync accounts into {ab._esc_md(label)}?**\n\nEvery connected forwarder will try to join this group now.",
             buttons=[
-                [Button.inline("Yes, sync", data=f"destjoin_yes:{did}")],
+                [Button.inline("✅ Yes, sync", data=f"destjoin_yes:{did}", style="success")],
                 [Button.inline(ab.texts.BTN_CANCEL, data=f"dest:{did}")],
             ],
             parse_mode="markdown",
@@ -128,7 +128,7 @@ async def handle(bot, event, data_str):
             event,
             ab.texts.DEST_DELETE_ASK.format(name=ab._destination_markup(ab._destination_label(d), d.get('chat_id'))),
             buttons=[
-                [Button.inline(ab.texts.BTN_DELETE_YES, data=f"destdelyes:{did}")],
+                [Button.inline(ab.texts.BTN_DELETE_YES, data=f"destdelyes:{did}", style="danger")],
                 [Button.inline(ab.texts.BTN_CANCEL_X, data=f"dest:{did}")],
             ],
         )
@@ -190,7 +190,7 @@ async def handle(bot, event, data_str):
             f"The forwarding account will also automatically leave these groups so they stop being re-synced."
         )
         buttons = [
-            [Button.inline(f"Yes, Delete All Dead ({count})", data="destdel:confirm_dead")],
+            [Button.inline(f"🗑 Yes, Delete All Dead ({count})", data="destdel:confirm_dead", style="danger")],
             [Button.inline(ab.texts.BTN_CANCEL_X, data="desthealth:view")],
         ]
         await ab._message_delete_send(event, text, buttons=buttons, parse_mode="html")
@@ -228,7 +228,7 @@ async def handle(bot, event, data_str):
             event,
             f"🗑 <b>Deleted {deleted_count} dead destination(s).</b>{left_msg}",
             buttons=[
-                [Button.inline("Check Health Again", data="desthealth:view")],
+                [Button.inline("📊 Check Health Again", data="desthealth:view", style="primary")],
                 [Button.inline("Destinations", data="menu:destinations")],
             ],
             parse_mode="html",
@@ -240,8 +240,8 @@ async def handle(bot, event, data_str):
         text = ab.format_destination_health_report(rows)
         dead = [r for r in rows if r.get("is_dead")]
         health_btns = [
-            [Button.inline("⬅ Back to Status", data="menu:status")],
-            [Button.inline("🔄 Refresh", data="desthealth:view")],
+            [Button.inline("⬅ Back to Status", data="menu:status"),
+             Button.inline("🔄 Refresh", data="desthealth:view")],
             [Button.inline(ab.texts.BTN_HOME, data="menu:home")],
         ]
         if not text:
@@ -259,7 +259,7 @@ async def handle(bot, event, data_str):
             return True
         buttons = []
         if dead:
-            buttons.append([Button.inline(f"Delete All Dead ({len(dead)})", data="destdel:all_dead")])
+            buttons.append([Button.inline(f"🗑 Delete All Dead ({len(dead)})", data="destdel:all_dead", style="danger")])
         buttons.extend(health_btns)
         await ab._message_delete_send(event, text, buttons=buttons, parse_mode="html")
         return True
@@ -389,7 +389,7 @@ async def handle(bot, event, data_str):
         destinations = await ab.db.run_async(ab.db.get_destination_health)
         text = ab.texts.MAIN_CHANNEL_CARD.format(current=ab._main_channel_display(destinations))
         buttons = [
-            [Button.inline("Change Main Channel", data="mainchan:edit")],
+            [Button.inline("✏️ Change Main Channel", data="mainchan:edit", style="primary")],
             [Button.inline(ab.texts.BTN_BACK, data="menu:settings")],
         ]
         await ab._message_delete_send(event, text, buttons=buttons, parse_mode="markdown")
