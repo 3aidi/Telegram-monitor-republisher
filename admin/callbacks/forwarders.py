@@ -30,7 +30,7 @@ async def handle(bot, event, data_str):
         text = ("👥 **Add Forwarder**\n\nLink another Telegram account to the forwarding pool. "
                 "QR is safest: scan it from that account's Telegram app. Phone login asks for a code (and 2FA if set); codes are deleted from chat after use.")
         buttons = [
-            [Button.inline("📷 QR Code", data="fwdadd:qr", style="primary"), Button.inline("📱 Phone", data="fwdadd:phone")],
+            [Button.inline("QR Code", data="fwdadd:qr", style="primary"), Button.inline("📱 Phone", data="fwdadd:phone")],
             [Button.inline(ab.texts.BTN_CANCEL_X, data="wiz:cancel")],
         ]
         await ab._message_delete_send(
@@ -98,7 +98,7 @@ async def handle(bot, event, data_str):
                         ab.ADMIN_USER_ID,
                         "QR expired.",
                         buttons=[
-                            [Button.inline("📷 Retry QR", data="fwdadd:qr", style="primary")],
+                            [Button.inline("Retry QR", data="fwdadd:qr", style="primary")],
                             [Button.inline(ab.texts.BTN_CANCEL_X, data="wiz:cancel")],
                         ],
                     )
@@ -121,7 +121,7 @@ async def handle(bot, event, data_str):
             "👥 **Auto-Join Groups?**\n\nEvery connected forwarder account will try to join every destination group it is not in yet. "
             "Joining many groups at once can trigger Telegram limits on those accounts.",
             buttons=[
-                [Button.inline("✅ Yes, auto-join", data="fwdjoin:all", style="success")],
+                [Button.inline("Yes, auto-join", data="fwdjoin:all", style="success")],
                 [Button.inline(ab.texts.BTN_CANCEL, data="forwarders:view")],
             ],
             parse_mode="markdown",
@@ -172,7 +172,7 @@ async def handle(bot, event, data_str):
             f"It will be disconnected and removed from the cascading pool."
         )
         buttons = [
-            [Button.inline("🗑 Yes, Remove", data=f"fwddelyes:{aid}", style="danger")],
+            [Button.inline("Yes, Remove", data=f"fwddelyes:{aid}", style="danger")],
             [Button.inline(ab.texts.BTN_CANCEL_X, data="forwarders:view")],
         ]
         await ab._message_delete_send(event, text, buttons=buttons, parse_mode="markdown")

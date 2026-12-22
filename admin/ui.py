@@ -144,7 +144,7 @@ def _headers_buttons(headers: List[dict], undo_header_id: Optional[int] = None) 
     The WTB custom emoji stay in the message text above — premium emoji
     don't render in buttons, so no per-header buttons here."""
     buttons: List[List[object]] = [
-        [Button.inline("➕ Add Header", data="headeradd", style="primary")]
+        [Button.inline("Add Header", data="headeradd", style="primary")]
     ]
     if undo_header_id:
         buttons.append([Button.inline("↩ Undo delete", data=f"undoheader:{undo_header_id}")])
@@ -209,11 +209,41 @@ def _home_keyboard() -> List[List[object]]:
     except Exception:
         pend = 0
     pending_label = f"⏳ Pending ({pend})" if pend else "⏳ Pending"
+    ab._pending_label_count = pend
     return [
         [Button.text(pending_label, resize=True)],
         [Button.text("✅ Published", resize=True)],
         [Button.text("🏠 Home", resize=True)],
     ]
+
+
+async def _refresh_home_keyboard(bot, chat_id=None) -> bool:
+    """Re-send the reply keyboard iff the pending count changed since it was
+    last shown. A message carries inline buttons OR a reply keyboard, never
+    both, so flows ending in an inline card (review/approve/new listing)
+    cannot refresh the count themselves — this sends one minimal message
+    carrying the fresh keyboard and deletes it immediately; the keyboard
+    itself stays. No-op when the count is unchanged."""
+    try:
+        pend = ab.db.count_pending_listings()
+    except Exception:
+        return False
+    if pend == ab._pending_label_count:
+        return False
+    try:
+        msg = await bot.send_message(
+            chat_id if chat_id is not None else ab.ADMIN_USER_ID,
+            f"⏳ Pending: {pend}",
+            buttons=_home_keyboard(),
+        )
+    except Exception:
+        logger.exception("Failed to refresh reply keyboard")
+        return False
+    try:
+        await msg.delete()
+    except Exception:
+        pass
+    return True
 
 
 def _tgram_chat_link(chat_ref: Optional[str], message_id: Optional[int]) -> Optional[str]:

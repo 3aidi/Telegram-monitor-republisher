@@ -372,7 +372,7 @@ async def _forwarders_menu_payload() -> Tuple[str, List[List[object]]]:
 
     buttons: List[List[object]] = [
         [
-            Button.inline("➕ Add Forwarder", data="fwdadd:start", style="primary"),
+            Button.inline("Add Forwarder", data="fwdadd:start", style="primary"),
             Button.inline("🚀 Auto-Join Groups", data="fwdjoin:confirm"),
         ]
     ]
@@ -691,7 +691,7 @@ def _home_inline_keyboard() -> List[List[object]]:
         pend = ab.db.count_pending_listings()
     except Exception:
         pend = 0
-    pending_label = f"⏳ Pending ({pend})" if pend else "⏳ Pending"
+    pending_label = f"Pending ({pend})" if pend else "Pending"
     return [
         [Button.inline(pending_label, data="home:pending",
                        style="primary" if pend else None)],
@@ -723,7 +723,7 @@ def _settings_payload() -> Tuple[str, List[List[object]]]:
 
 def _status_buttons() -> List[List[object]]:
     return [
-        [Button.inline("📊 Destination Health", data="desthealth:view", style="primary")],
+        [Button.inline("Destination Health", data="desthealth:view", style="primary")],
         [Button.inline(ab.texts.BTN_HOME, data="menu:home")],
     ]
 

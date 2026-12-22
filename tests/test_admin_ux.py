@@ -58,7 +58,7 @@ class TestAdminUxReorg(unittest.TestCase):
         db.insert_listing(self.sid, 1, None, None, "pending_approval",
                           "r", "c", db_path=UX_DB)
         labels = [b.text for row in self.ab._home_inline_keyboard() for b in row]
-        self.assertIn("⏳ Pending (1)", labels)
+        self.assertIn("Pending (1)", labels)
 
         async def _run():
             was = db.is_buyer_asleep()
@@ -79,6 +79,47 @@ class TestAdminUxReorg(unittest.TestCase):
         labels = [b.button.text for row in self.ab._home_keyboard()
                   for b in row]
         self.assertEqual(labels[0], "⏳ Pending (1)")
+
+    def test_pending_label_refreshes_on_queue_change(self):
+        # Stale-count bug: label said Pending (1) after queue emptied.
+        class _Msg:
+            def __init__(self, sink): self.sink = sink
+            async def delete(self): self.sink.append(True)
+        class _Bot:
+            def __init__(self): self.sent = []; self.deleted = []
+            async def send_message(self, peer, text, buttons=None, **kw):
+                self.sent.append((text, buttons))
+                return _Msg(self.deleted)
+        bot = _Bot()
+        lid = db.insert_listing(self.sid, 9, None, None, "pending_approval",
+                                "r", "c", db_path=UX_DB)
+        self.ab._home_keyboard()  # label now shows (1)
+        self.assertEqual(self.ab._pending_label_count, 1)
+
+        async def _run():
+            # unchanged count -> no refresh message
+            self.assertFalse(await self.ab._refresh_home_keyboard(bot, ADMIN))
+            self.assertEqual(bot.sent, [])
+            # approve-to-zero -> refresh carries plain Pending, msg deleted
+            db.update_listing_status(lid, "published", db_path=UX_DB)
+            self.assertTrue(await self.ab._refresh_home_keyboard(bot, ADMIN))
+            labels = [b.button.text for row in bot.sent[-1][1] for b in row]
+            self.assertEqual(labels[0], "⏳ Pending")
+            self.assertTrue(bot.deleted)
+            # new pending increments -> refresh shows (1)
+            lid2 = db.insert_listing(self.sid, 10, None, None,
+                                     "pending_approval", "r", "c",
+                                     db_path=UX_DB)
+            self.assertTrue(await self.ab._refresh_home_keyboard(bot, ADMIN))
+            labels = [b.button.text for row in bot.sent[-1][1] for b in row]
+            self.assertEqual(labels[0], "⏳ Pending (1)")
+            # skip empties again -> refresh back to plain
+            db.update_listing_status(lid2, "skipped_admin", db_path=UX_DB)
+            self.assertTrue(await self.ab._refresh_home_keyboard(bot, ADMIN))
+            labels = [b.button.text for row in bot.sent[-1][1] for b in row]
+            self.assertEqual(labels[0], "⏳ Pending")
+
+        asyncio.run(_run())
 
     def test_reply_keyboard_taps_route(self):
         db.insert_listing(self.sid, 9, None, None, "pending_approval",
@@ -152,9 +193,11 @@ class TestAdminUxReorg(unittest.TestCase):
     def test_empty_pending_has_home_button(self):
         async def _run():
             ev = await _dispatch_message(self.bot, "/pending", sender_id=ADMIN)
-            datas = [b.data.decode() for row in ev.replies[-1]["buttons"]
-                     for b in row]
-            self.assertIn("menu:home", datas)
+            # Empty-pending reply carries the reply keyboard (fresh count +
+            # Home tap), not an inline row that would leave the count stale.
+            labels = [b.button.text for row in ev.replies[-1]["buttons"]
+                      for b in row]
+            self.assertEqual(labels, ["⏳ Pending", "✅ Published", "🏠 Home"])
 
         asyncio.run(_run())
 
@@ -329,7 +372,9 @@ class TestUiRedesign(unittest.TestCase):
 
         class FakeBot:
             async def send_message(self, admin_id, text, buttons=None, parse_mode=None):
-                sent.update(text=text, buttons=buttons, parse_mode=parse_mode)
+                sent.setdefault("text", text)
+                sent.setdefault("buttons", buttons)
+                sent.setdefault("parse_mode", parse_mode)
 
         listing = {
             "id": 3, "clean_text": "WTB <b>Steam</b> & codes <script>",

@@ -151,7 +151,7 @@ async def _advance_review(bot: TelegramClient) -> None:
             await bot.send_message(
                 ab.ADMIN_USER_ID,
                 ab.texts.QUEUE_FINISHED,
-                buttons=ab._home_button_row(),
+                buttons=ab._home_keyboard(),
             )
         except Exception:
             logger.exception("Failed to send review-queue-finished notice")
@@ -171,7 +171,7 @@ async def _send_pending_page(event, bot, page: int = 0) -> None:
     total = ab.db.count_pending_listings()
     pending = ab.db.get_pending_listings(limit=1, offset=0)
     if not pending:
-        await event.reply(ab.texts.NO_PENDING_PAGE, buttons=ab._home_button_row())
+        await event.reply(ab.texts.NO_PENDING_PAGE, buttons=ab._home_keyboard())
         return
     ab._review_session_total = total
     ab._review_session_done = 0

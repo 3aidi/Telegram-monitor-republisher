@@ -250,6 +250,9 @@ async def _evaluate_listing(
             raw_text=raw_text,
             rendered_body=fb_rendered,
             platform=fb_platform,
+            category_blocked=filters.check_category_blocked(
+                raw_text, fb_platform, m.BLOCKED_PLATFORM_CATEGORIES
+            ),
         ):
             content_lines = fb_lines
             post_number = await db.run_async(db.next_post_number)

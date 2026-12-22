@@ -40,14 +40,18 @@ async def handle(bot, event, data_str):
         )
         published_msg_id = listing["published_message_id"]
         dest_peer = ab.db.to_peer_reference(ab.DEST_CHANNEL)
+        if not (ab.user_client_ref and ab.user_client_ref.is_connected()):
+            # Never claim success / drop the pending edit while the channel
+            # post itself cannot be edited.
+            await event.answer("User client disconnected — edit kept, try again later", alert=True)
+            return True
         try:
-            if ab.user_client_ref and ab.user_client_ref.is_connected():
-                try:
-                    await ab.user_client_ref.edit_message(
-                        dest_peer, published_msg_id, updated_text, formatting_entities=entities
-                    )
-                except MessageNotModifiedError:
-                    logger.info("Destination message %s already matches desired text", published_msg_id)
+            try:
+                await ab.user_client_ref.edit_message(
+                    dest_peer, published_msg_id, updated_text, formatting_entities=entities
+                )
+            except MessageNotModifiedError:
+                logger.info("Destination message %s already matches desired text", published_msg_id)
             await ab.db.run_async(ab.db.update_listing_raw_text, listing_id, pending_raw)
             await ab.db.run_async(ab.db.update_listing_content, listing_id, clean_text="\n".join(sanitized_lines))
             await ab.db.run_async(ab.db.delete_setting, f"pending_edit:{listing_id}")
@@ -99,7 +103,7 @@ async def handle(bot, event, data_str):
         if not listing:
             await event.answer(ab.texts.NOT_FOUND_LISTING, alert=True)
             return True
-        await ab.db.run_async(ab.db.update_listing_status, lid, "pending_approval")
+        await ab.db.run_async(ab.db.send_to_manual_review, lid)
         await ab.db.run_async(
             ab.db.record_audit,
             "skipped_sent_to_review",
@@ -138,7 +142,7 @@ async def handle(bot, event, data_str):
             event,
             warn,
             buttons=[
-                [Button.inline("📬 Review anyway", data=f"reskip_yes:{skip_id}", style="success")],
+                [Button.inline("Review anyway", data=f"reskip_yes:{skip_id}", style="success")],
                 [Button.inline(ab.texts.BTN_BACK, data="home:skipped")],
             ],
             parse_mode="markdown",
@@ -327,8 +331,10 @@ async def handle(bot, event, data_str):
             await event.client.send_message(
                 ab.ADMIN_USER_ID,
                 ab.texts.SKIP_ALL_DONE.format(count=skipped_count),
+                buttons=ab._home_keyboard(),
                 parse_mode="markdown",
             )
+        await ab._refresh_home_keyboard(bot)
         return True
 
     if data_str == "cancel_skip_all":
@@ -385,6 +391,7 @@ async def handle(bot, event, data_str):
             await event.client.send_message(
                 ab.ADMIN_USER_ID,
                 ab.texts.SKIPPED_MSG.format(id=listing_id),
+                buttons=ab._home_keyboard(),
                 parse_mode="markdown",
             )
         except Exception:
@@ -485,9 +492,11 @@ async def handle(bot, event, data_str):
                 ab.DEDUP_HOURS,
             )
             if not claimed:
-                race_twin = await ab.db.run_async(
-                    ab.db.get_earlier_duplicate_twin, listing_id, ab.DEDUP_HOURS
-                )
+                race_twin = None
+                if not listing.get("manual_override"):
+                    race_twin = await ab.db.run_async(
+                        ab.db.get_earlier_duplicate_twin, listing_id, ab.DEDUP_HOURS
+                    )
                 if race_twin is not None:
                     await ab.db.run_async(
                         ab.db.mark_duplicate_of, listing_id, race_twin
@@ -641,6 +650,7 @@ async def handle(bot, event, data_str):
                 await event.client.send_message(
                     ab.ADMIN_USER_ID,
                     ab.texts.APPROVE_QUEUED.format(id=listing_id),
+                    buttons=ab._home_keyboard(),
                     parse_mode="markdown",
                 )
             except Exception:

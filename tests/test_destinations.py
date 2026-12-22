@@ -394,7 +394,7 @@ class TestDestinationsForwarding(unittest.TestCase):
         # Open+Pause share row 1; Delete (red) and Back follow.
         self.assertEqual(rows[0][1].text, "Pause")
         self.assertEqual([r[0].text for r in rows[1:]],
-                         ["🗑 Delete Permanently", "⬅ Back"])
+                         ["Delete Permanently", "⬅ Back"])
         self.assertTrue(rows[1][0].style.bg_danger)
 
         # Private destination: no link row, plain numeric ID, same callbacks.

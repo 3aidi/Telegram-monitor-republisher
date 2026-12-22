@@ -208,6 +208,10 @@ def cancel_tracked_background_tasks() -> List[asyncio.Task]:
 _review_session_total: Optional[int] = None
 _review_session_done: int = 0
 
+# Pending count last shown on the reply keyboard; None = never sent this run.
+# Lets _refresh_home_keyboard skip no-op refreshes.
+_pending_label_count = None
+
 # FloodWait budget for interactive admin send/edit actions (shared helper in
 # publish_guard). Capped so a large flood can never hang the
 # admin bot's event loop indefinitely — on exhaustion the action fails through
@@ -391,6 +395,7 @@ _LAZY_REEXPORTS = {
     "_headers_buttons": ("admin.ui", "_headers_buttons"),
     "_headers_delete_picker_payload": ("admin.ui", "_headers_delete_picker_payload"),
     "_home_keyboard": ("admin.ui", "_home_keyboard"),
+    "_refresh_home_keyboard": ("admin.ui", "_refresh_home_keyboard"),
     "_source_url": ("admin.ui", "_source_url"),
     "_destination_url": ("admin.ui", "_destination_url"),
     "_channel_view_buttons": ("admin.ui", "_channel_view_buttons"),

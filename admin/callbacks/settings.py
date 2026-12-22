@@ -102,7 +102,7 @@ async def handle(bot, event, data_str):
             event,
             f"🗑 **Delete header #{pos}?**\n\n{glyphs}\n\nPosts will stop drawing this header. Undo is offered after deletion.",
             buttons=[
-                [Button.inline("🗑 Yes, delete", data=f"delheader_yes:{header_id}", style="danger")],
+                [Button.inline("Yes, delete", data=f"delheader_yes:{header_id}", style="danger")],
                 [Button.inline(ab.texts.BTN_CANCEL, data="menu:headers")],
             ],
             parse_mode="markdown",
