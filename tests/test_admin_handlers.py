@@ -938,9 +938,12 @@ class TestPhase5Handlers(unittest.TestCase):
             # The redrawn menu is sent to the chat (the callback edits in place
             # in the real bot, so the assertion is on what reached the chat).
             card = next(m for m in self.bot.sent if "Deleted header" in m["text"])
-            self.assertIn(f"delheader:{keep}".encode(), [b.data for row in card["buttons"] for b in row])
-            self.assertNotIn(f"delheader:{doomed}".encode(),
-                             [b.data for row in card["buttons"] for b in row])
+            card_datas = [b.data for row in card["buttons"] for b in row]
+            # Redrawn list has the fixed Delete Header entry + Undo, no #n rows.
+            self.assertIn(b"headerremove", card_datas)
+            self.assertIn(f"undoheader:{doomed}".encode(), card_datas)
+            self.assertNotIn(f"delheader:{keep}".encode(), card_datas)
+            self.assertNotIn(f"delheader:{doomed}".encode(), card_datas)
 
         asyncio.run(_run())
 

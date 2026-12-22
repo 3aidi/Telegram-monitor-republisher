@@ -239,6 +239,52 @@ class TestUiRedesign(unittest.TestCase):
         buttons = self.ab._headers_buttons(db.list_headers())
         self.assertTrue(buttons[0][0].style.bg_primary)  # Add Header = blue
 
+    def test_headers_fixed_buttons_and_delete_picker(self):
+        for i in range(14):
+            db.add_header([{"alt": a, "doc_id": 100 + i * 3 + j}
+                           for j, a in enumerate("WTB")])
+        headers = db.list_headers()
+        # Fixed set regardless of header count; no per-header #n buttons.
+        self.assertEqual(
+            self._datas(self.ab._headers_buttons(headers)),
+            ["headeradd", "headerremove", "menu:settings", "menu:home"],
+        )
+        # Undo still slots in after a deletion.
+        self.assertIn("undoheader:1", self._datas(
+            self.ab._headers_buttons(headers, undo_header_id=1)))
+        # Picker page 1: 12 #n rows into delheader: + nav + Back to list,
+        # WTB entities intact in the picker text too.
+        ptext, pentities, pbuttons = self.ab._headers_delete_picker_payload(headers, 0)
+        pdatas = self._datas(pbuttons)
+        self.assertEqual(sum(d.startswith("delheader:") for d in pdatas), 12)
+        self.assertIn("headerremove:page:1", pdatas)
+        self.assertIn("menu:headers", pdatas)
+        self.assertIn("Page 1 of 2", ptext)
+        self.assertEqual(len(pentities), 14 * 3)
+        utf16 = ptext.encode("utf-16-le")
+        glyphs = "".join(
+            utf16[e.offset * 2:(e.offset + e.length) * 2].decode("utf-16-le")
+            for e in pentities
+        )
+        self.assertEqual(glyphs, "WTB" * 14)
+        # Page 2: remaining 2 rows.
+        _, _, p2 = self.ab._headers_delete_picker_payload(headers, 1)
+        self.assertEqual(
+            sum(d.startswith("delheader:") for d in self._datas(p2)), 2
+        )
+
+        async def _run():
+            await _dispatch_callback(self.bot, "headerremove", ADMIN)
+            sent = self.bot.sent[-1]
+            self.assertIn("Tap a number", sent["text"])
+            self.assertTrue(any(
+                b.data.decode().startswith("delheader:")
+                for row in sent["buttons"] for b in row
+                if getattr(b, "data", None)
+            ))
+
+        asyncio.run(_run())
+
     def test_review_card_escapes_html_content(self):
         sent = {}
 

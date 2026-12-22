@@ -94,7 +94,11 @@ def _non_emoji_residue(message, spans: List[Dict[str, object]]) -> str:
     return residue[:60]
 
 
-def _headers_menu_payload(headers: List[dict], prefix_note: str = "") -> Tuple[str, list]:
+def _headers_menu_payload(
+    headers: List[dict],
+    prefix_note: str = "",
+    footer: str = "\nTap 🗑 Delete Header to pick one to preview before deleting:",
+) -> Tuple[str, list]:
     from pipeline.parser import _utf16_len, _make_custom_emoji_entity
     if not headers:
         text = (f"{prefix_note}\n\n" if prefix_note else "") + ab.texts.HEADERS_EMPTY.format(n=ab.HEADER_EMOJI_COUNT)
@@ -130,32 +134,65 @@ def _headers_menu_payload(headers: List[dict], prefix_note: str = "") -> Tuple[s
         parts.append("\n")
         cursor += _utf16_len("\n")
 
-    footer = "\nTap a number to preview before deleting:"
     parts.append(footer)
     return "".join(parts), entities
 
 
 def _headers_buttons(headers: List[dict], undo_header_id: Optional[int] = None) -> List[List[object]]:
-    """Add button, position-numbered header buttons, back to Settings/Home."""
+    """Fixed button set, however many headers exist (like Forwarders):
+    Add (blue), one Delete Header entry into the picker, Back/Home.
+    The WTB custom emoji stay in the message text above — premium emoji
+    don't render in buttons, so no per-header buttons here."""
     buttons: List[List[object]] = [
         [Button.inline("➕ Add Header", data="headeradd", style="primary")]
     ]
     if undo_header_id:
         buttons.append([Button.inline("↩ Undo delete", data=f"undoheader:{undo_header_id}")])
     if headers:
-        row: List[object] = []
-        for pos, h in enumerate(headers, start=1):
-            row.append(Button.inline(f"#{pos}", data=f"delheader:{h['id']}"))
-            if len(row) == 4:
-                buttons.append(row)
-                row = []
-        if row:
-            buttons.append(row)
+        buttons.append([Button.inline("🗑 Delete Header", data="headerremove")])
     buttons.append([
         Button.inline(ab.texts.BTN_BACK, data="menu:settings"),
         Button.inline(ab.texts.BTN_HOME, data="menu:home"),
     ])
     return buttons
+
+
+# #n buttons are small, so a picker page holds 3 grid rows of 4 — denser
+# than the full-width named rows in the Forwarders picker.
+_HEADERS_PICKER_PAGE_SIZE = 12
+
+
+def _headers_delete_picker_payload(
+    headers: List[dict], page: int = 0
+) -> Tuple[str, list, List[List[object]]]:
+    """Delete picker: same WTB text/entities as the list, #n grid into the
+    existing delheader: preview/confirm. Paginates past 12 headers, same
+    nav shape as the Forwarders remove picker."""
+    if not headers:
+        text, entities = _headers_menu_payload(headers)
+        return text, entities, _headers_buttons(headers)
+    start, end, page_count, _, _ = ab._page_window(
+        len(headers), page, page_size=_HEADERS_PICKER_PAGE_SIZE
+    )
+    page = start // _HEADERS_PICKER_PAGE_SIZE
+    text, entities = _headers_menu_payload(
+        headers, footer="\nTap a number to preview before deleting:"
+    )
+    footer = ab._page_footer(page, page_count)
+    if footer:
+        text += f"\n\n{footer}"
+    buttons: List[List[object]] = []
+    row: List[object] = []
+    for pos in range(start + 1, end + 1):
+        row.append(Button.inline(f"#{pos}", data=f"delheader:{headers[pos - 1]['id']}"))
+        if len(row) == 4:
+            buttons.append(row)
+            row = []
+    if row:
+        buttons.append(row)
+    buttons.extend(ab._nav_row("headerremove", page, page_count))
+    buttons.append([Button.inline(ab.texts.BTN_BACK, data="menu:headers")])
+    return text, entities, buttons
 
 
 def _home_keyboard() -> List[List[object]]:

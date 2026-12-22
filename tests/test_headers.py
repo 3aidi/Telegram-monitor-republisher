@@ -173,7 +173,13 @@ class TestCustomEmojiHeaders(unittest.TestCase):
         self.assertEqual(len(entities), 3)
         buttons = admin_bot._headers_buttons(db.list_headers())
         datas = [b.data.decode() for row in buttons for b in row]
-        self.assertIn("delheader:1", datas)
+        # Fixed set like Forwarders: no per-header #n buttons on the list,
+        # deletion goes through the headerremove picker.
+        self.assertEqual(datas, ["headeradd", "headerremove", "menu:settings", "menu:home"])
+        _, _, picker = admin_bot._headers_delete_picker_payload(db.list_headers())
+        picker_datas = [b.data.decode() for row in picker for b in row]
+        self.assertIn("delheader:1", picker_datas)
+        self.assertIn("menu:headers", picker_datas)
 
     def test_headers_menu_text_handles_empty_pool(self):
         import admin_bot
@@ -212,7 +218,10 @@ class TestCustomEmojiHeaders(unittest.TestCase):
         datas = [b.data.decode() for row in admin_bot._headers_buttons(db.list_headers())
                  for b in row]
         self.assertIn("headeradd", datas)
-        self.assertIn(f"delheader:{hid}", datas)
+        self.assertIn("headerremove", datas)
+        _, _, picker = admin_bot._headers_delete_picker_payload(db.list_headers())
+        self.assertIn(f"delheader:{hid}",
+                      [b.data.decode() for row in picker for b in row])
         self.assertIn("menu:home", datas, "a way back to Home must remain")
 
     def test_help_text_names_the_one_command(self):
