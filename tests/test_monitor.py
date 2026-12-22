@@ -1871,7 +1871,7 @@ class TestMonitorSystem(unittest.TestCase):
         self.assertIn("@kycgroupke", text)
         self.assertEqual(len(buttons), 1, "one row of buttons")
         row = buttons[0]
-        self.assertTrue(any(getattr(b, "text", "") == "Review" for b in row))
+        self.assertTrue(any(getattr(b, "text", "") == "📬 Review" for b in row))
         urls = [getattr(b, "url", None) for b in row]
         self.assertIn("https://t.me/kycgroupke/9001", urls)
 
@@ -1983,7 +1983,7 @@ class TestMonitorSystem(unittest.TestCase):
         self.assertIn("@kycgroupke", buttons[0][0].text)
         self.assertIn("Unresolved Chan", buttons[1][0].text)
         self.assertIn("-1004567890", buttons[2][0].text)  # numeric-id supplier label IS the id
-        self.assertEqual([b.text for b in buttons[3]], ["Add Source"])
+        self.assertEqual([b.text for b in buttons[3]], ["➕ Add Source"])
         self.assertEqual([b.text for b in buttons[4]], ["🏠 Home"])
         self.assertEqual(buttons[4][0].data.decode(), "menu:home")
 
@@ -2043,7 +2043,7 @@ class TestMonitorSystem(unittest.TestCase):
         self.assertEqual(len(b0), 9, "6 supplier rows + Next nav + Add + Home")
         self.assertEqual([x.text for x in b0[6]], ["Next ➡"])
         self.assertEqual([x.data.decode() for x in b0[6]], ["sup:page:1"])
-        self.assertEqual(b0[7][0].text, "Add Source")
+        self.assertEqual(b0[7][0].text, "➕ Add Source")
 
         b1 = admin_bot._sources_buttons(suppliers, 1)
         self.assertEqual(len(b1), 9)
@@ -2058,7 +2058,7 @@ class TestMonitorSystem(unittest.TestCase):
 
         small = admin_bot._sources_buttons(suppliers[:3], 0)
         self.assertEqual(len(small), 5, "3 rows + Add row + Home row")
-        self.assertEqual(small[3][0].text, "Add Source")
+        self.assertEqual(small[3][0].text, "➕ Add Source")
         self.assertEqual(small[4][0].data.decode(), "menu:home")
 
     def test_sources_menu_text_pagination(self):
@@ -2145,7 +2145,7 @@ class TestMonitorSystem(unittest.TestCase):
             )
             self.assertEqual(buttons[nav_idx + 1][0].data.decode(), "published:search",
                              "nav must precede Search Post")
-            self.assertEqual(buttons[nav_idx + 1][0].text, "Search Post")
+            self.assertEqual(buttons[nav_idx + 1][0].text, "🔍 Search Post")
 
             text1, buttons1 = admin_bot._published_digest(rows[:3], 0, total=3)
             self.assertNotIn("Page", text1)

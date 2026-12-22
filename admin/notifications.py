@@ -1,7 +1,9 @@
 """Admin notification cards: approval, review, published, skipped, digest."""
 
 import asyncio
+import html as _html
 import logging
+import re
 import time
 from typing import List, Optional, Tuple
 
@@ -10,6 +12,11 @@ from telethon import Button, TelegramClient
 import admin_bot as ab
 
 logger = logging.getLogger("admin_bot")
+
+
+def _plain(html_text: str) -> str:
+    """Strip HTML tags for the plain-text fallback send (parse_mode=None)."""
+    return _html.unescape(re.sub(r"<[^>]+>", "", html_text))
 
 async def send_approval_prompt(
     bot_client: TelegramClient,
@@ -50,6 +57,7 @@ async def send_approval_prompt(
 
     content_section = ai_preview if ai_preview else raw_preview
 
+    advisory = ""
     try:
         fuzzy_match = ab.db.check_fuzzy_similarity_warning(
             clean_text=listing.get("clean_text") or listing.get("raw_text") or "",
@@ -58,35 +66,28 @@ async def send_approval_prompt(
         )
         if fuzzy_match:
             matched_id, score = fuzzy_match[0], fuzzy_match[1]
-            content_section += f"\n\n⚠️ <i>Advisory: {score:.0f}% similarity with #{matched_id}</i>"
+            advisory = f"\n⚠️ <i>Advisory: {score:.0f}% similarity with #{matched_id}</i>"
     except Exception:
         pass
 
     text = ab.texts.REVIEW_CARD.format(
-        header=header,
-        source=ab._esc_md(ab._pretty_source(listing.get("supplier_username"), listing.get("supplier_display_name"))),
-        platform=platform_display,
-        price=price_info,
-        content=content_section,
+        header=ab._esc_html(header),
+        source=ab._esc_html(ab._pretty_source(listing.get("supplier_username"), listing.get("supplier_display_name"))),
+        platform=ab._esc_html(platform_display),
+        price=ab._esc_html(price_info),
+        content=ab._esc_html(content_section),
         actions=ab.texts.REVIEW_ACTIONS,
-    )
+    ) + advisory
 
-    buttons = [
-        [
-            Button.inline(ab.texts.BTN_EDIT,    data=f"edit:{listing_id}"),
-            Button.inline(ab.texts.BTN_APPROVE, data=f"approve:{listing_id}"),
-            Button.inline(ab.texts.BTN_SKIP,    data=f"skip:{listing_id}"),
-        ],
-    ]
-    buttons.extend(ab._channel_view_buttons(listing))
+    buttons = ab._listing_action_buttons(listing)
 
     send_buttons = buttons if buttons else None
     try:
-        await bot_client.send_message(admin_id, text, buttons=send_buttons, parse_mode="markdown")
+        await bot_client.send_message(admin_id, text, buttons=send_buttons, parse_mode="html")
         logger.info("Sent approval prompt for listing #%s to admin %s", listing_id, admin_id)
     except Exception:
         try:
-            await bot_client.send_message(admin_id, text, buttons=None, parse_mode=None)
+            await bot_client.send_message(admin_id, _plain(text), buttons=None, parse_mode=None)
             logger.info("Sent approval prompt (plain fallback) for listing #%s to admin %s", listing_id, admin_id)
         except Exception:
             logger.exception("Failed to send approval prompt to admin for listing #%s", listing_id)
@@ -99,7 +100,7 @@ async def send_review_notification(
 ) -> None:
     """Notification-only card alerting admin that an unclassified message was routed to the manual review queue."""
     listing_id = listing["id"]
-    src = ab._esc_md(ab._pretty_source(
+    src = ab._esc_html(ab._pretty_source(
         listing.get("supplier_username"), listing.get("supplier_display_name")
     ))
     src_disp = src if src and src != "?" else "Unknown"
@@ -116,14 +117,12 @@ async def send_review_notification(
         snippet = "(No content)"
 
     text = (
-        f"📬 **Sent to Manual Review** · Listing #{listing_id}\n"
-        f"{ab.texts.LINE}\n"
-        f"**Source:** {src_disp}\n"
-        f"**Platform:** {platform}\n"
-        f"**Reason:** {reason_label}\n"
-        f"{ab.texts.LINE}\n"
-        f"> {snippet}\n\n"
-        f"ℹ️ _This message could not be automatically classified and was placed in your /pending queue._"
+        f"📬 <b>Sent to Manual Review</b> · Listing #{listing_id}\n"
+        f"<b>Source:</b> {src_disp}\n"
+        f"<b>Platform:</b> {ab._esc_html(platform)}\n"
+        f"<b>Reason:</b> {ab._esc_html(reason_label)}\n\n"
+        f"<blockquote>{ab._esc_html(snippet)}</blockquote>\n"
+        f"ℹ️ <i>Could not be automatically classified; placed in your /pending queue.</i>"
     )
 
     buttons = []
@@ -133,15 +132,15 @@ async def send_review_notification(
         "source_message_id": listing.get("source_message_id") or listing.get("message_id"),
     })
     if src_url:
-        buttons.append([Button.url("Source", src_url)])
+        buttons.append([Button.url(ab.texts.BTN_VIEW_BUYER, src_url, style="primary")])
 
     send_buttons = buttons if buttons else None
     try:
-        await bot_client.send_message(admin_id, text, buttons=send_buttons, parse_mode="markdown")
+        await bot_client.send_message(admin_id, text, buttons=send_buttons, parse_mode="html")
         logger.info("Sent review notification for listing #%s to admin %s", listing_id, admin_id)
     except Exception:
         try:
-            await bot_client.send_message(admin_id, text, buttons=None, parse_mode=None)
+            await bot_client.send_message(admin_id, _plain(text), buttons=None, parse_mode=None)
             logger.info("Sent review notification (fallback) for listing #%s to admin %s", listing_id, admin_id)
         except Exception:
             logger.exception("Failed to send review notification for listing #%s", listing_id)
@@ -159,20 +158,20 @@ async def send_edit_rejected_alert(
     listing_id = listing["id"]
     post_num = listing.get("post_number") or "?"
     text = (
-        f"⚠️ **Source Edit Rejected by Auto-Gate**\n"
-        f"**Listing #{listing_id}** (**Post #{post_num}**)\n\n"
-        f"**Old Text:**\n{old_text[:300]}\n\n"
-        f"**Edited Source Text:**\n{new_text[:300]}\n\n"
-        f"**Rejection Reason:** {reason}"
+        f"⚠️ <b>Source Edit Rejected</b>\n"
+        f"Listing <b>#{listing_id}</b> · Post <b>#{post_num}</b>\n\n"
+        f"<b>Old Text</b>\n<blockquote>{ab._esc_html(old_text[:300])}</blockquote>\n"
+        f"<b>Edited Source Text</b>\n<blockquote>{ab._esc_html(new_text[:300])}</blockquote>\n"
+        f"<b>Reason:</b> {ab._esc_html(reason)}"
     )
     buttons = [
         [
-            Button.inline("Apply", data=f"apply_edit:{listing_id}"),
-            Button.inline("Ignore", data=f"ignore_edit:{listing_id}"),
+            Button.inline("✅ Apply", data=f"apply_edit:{listing_id}", style="success"),
+            Button.inline("🚫 Ignore", data=f"ignore_edit:{listing_id}"),
         ]
     ]
     try:
-        await bot_client.send_message(admin_id, text, buttons=buttons, parse_mode="markdown")
+        await bot_client.send_message(admin_id, text, buttons=buttons, parse_mode="html")
         logger.info("Sent edit rejected alert for listing #%s to admin %s", listing_id, admin_id)
     except Exception:
         logger.exception("Failed to send edit rejected alert for listing #%s", listing_id)
@@ -189,7 +188,7 @@ async def send_published_alert(
     platform = (listing.get("platform_name") or listing.get("game_name") or "")[:60]
     post_disp = ab.texts.PUBLISHED_POST.format(n=post_number) if post_number is not None else ab.texts.PUBLISHED_LISTING.format(id=listing_id)
     platform_disp = platform.title() if platform else ab.texts.PLATFORM_UNKNOWN
-    src = ab._esc_md(ab._pretty_source(listing.get("supplier_username"), listing.get("supplier_display_name")))
+    src = ab._esc_html(ab._pretty_source(listing.get("supplier_username"), listing.get("supplier_display_name")))
 
     raw = (listing.get("clean_text") or listing.get("raw_text") or "").strip()
     if raw:
@@ -198,11 +197,11 @@ async def send_published_alert(
             snippet = snippet[:137] + "..."
     else:
         snippet = ""
-    snippet_part = f"\n\n> {snippet}" if snippet else ""
+    snippet_part = f"\n\n<blockquote>{ab._esc_html(snippet)}</blockquote>" if snippet else ""
 
     text = (
-        f"✅ **Published — Post {post_disp}**\n"
-        f"Platform: {platform_disp} | Source: {src or '?'}"
+        f"✅ <b>Published — Post {ab._esc_html(post_disp)}</b>\n"
+        f"Platform: {ab._esc_html(platform_disp)} | Source: {src or '?'}"
         f"{snippet_part}"
     )
 
@@ -210,11 +209,11 @@ async def send_published_alert(
 
     send_buttons = buttons if buttons else None
     try:
-        await bot_client.send_message(admin_id, text, buttons=send_buttons, parse_mode="markdown")
+        await bot_client.send_message(admin_id, text, buttons=send_buttons, parse_mode="html")
         logger.info("Sent published alert for listing #%s to admin %s", listing_id, admin_id)
     except Exception:
         try:
-            await bot_client.send_message(admin_id, text, buttons=None, parse_mode=None)
+            await bot_client.send_message(admin_id, _plain(text), buttons=None, parse_mode=None)
             logger.info("Sent published alert (fallback) for listing #%s to admin %s", listing_id, admin_id)
         except Exception:
             logger.exception("Failed to send published alert to admin for listing #%s", listing_id)
@@ -257,14 +256,14 @@ def _skip_notification(k: dict) -> Tuple[str, List[List[object]]]:
     text = (
         f"⏳ Skipped — {reason} — {src}{listing_part}"
     )
-    buttons = [[Button.inline(ab.texts.BTN_REREVIEW, data=f"reskip:{k['skip_id']}")]]
+    buttons = [[Button.inline(ab.texts.BTN_REREVIEW, data=f"reskip:{k['skip_id']}", style="primary")]]
     src_url = ab._source_url({
         "supplier_username": k.get("channel_username"),
         "supplier_channel_id": None,
         "source_message_id": k.get("message_id"),
     })
     if src_url:
-        buttons[0].append(Button.url("Source", src_url))
+        buttons[0].append(Button.url(ab.texts.BTN_VIEW_BUYER, src_url))
     return text, buttons
 
 
@@ -329,7 +328,7 @@ async def send_skipped_alert(
             return
         dropped = sorted(suppressed + [listing_id])
         dropped_text = " ".join(f"#{i}" for i in dropped if i is not None)
-        src = ab._esc_md(ab._pretty_source(
+        src = ab._esc_html(ab._pretty_source(
             listing.get("supplier_username"), listing.get("supplier_display_name")
         ))
         text = ab.texts.DUP_BURST.format(
@@ -342,7 +341,7 @@ async def send_skipped_alert(
         buttons = []
         action_row = []
         if listing_id:
-            action_row.append(Button.inline("Set to Manual Review", data=f"reskip_lid:{listing_id}"))
+            action_row.append(Button.inline("📬 Manual Review", data=f"reskip_lid:{listing_id}", style="primary"))
 
         src_url = ab._source_url({
             "supplier_username": listing.get("supplier_username") or listing.get("channel_username"),
@@ -350,14 +349,14 @@ async def send_skipped_alert(
             "source_message_id": listing.get("source_message_id") or listing.get("message_id"),
         })
         if src_url:
-            action_row.append(Button.url("Source", src_url))
+            action_row.append(Button.url(ab.texts.BTN_VIEW_BUYER, src_url))
 
         if action_row:
             buttons.append(action_row)
     else:
         label = _SKIP_REASON_LABELS.get(reason, reason)
         human_desc = _HUMAN_SKIP_REASONS.get(reason, label.replace("_", " ").title())
-        src = ab._esc_md(ab._pretty_source(
+        src = ab._esc_html(ab._pretty_source(
             listing.get("supplier_username"), listing.get("supplier_display_name")
         ))
         src_disp = src if src and src != "?" else "Unknown"
@@ -373,19 +372,17 @@ async def send_skipped_alert(
             snippet = "(No content)"
 
         text = (
-            f"⏭️ **Skipped — {label}** · `{lid_disp}`\n"
-            f"{ab.texts.LINE}\n"
-            f"**Source:** {src_disp}\n"
-            f"**Platform:** {platform}\n"
-            f"**Reason:** {human_desc}\n"
-            f"{ab.texts.LINE}\n"
-            f"> {snippet}"
+            f"⏭️ <b>Skipped — {ab._esc_html(label)}</b> · {lid_disp}\n"
+            f"<b>Source:</b> {src_disp}\n"
+            f"<b>Platform:</b> {ab._esc_html(platform)}\n"
+            f"<b>Reason:</b> {ab._esc_html(human_desc)}\n\n"
+            f"<blockquote>{ab._esc_html(snippet)}</blockquote>"
         )
 
         buttons = []
         action_row = []
         if listing_id:
-            action_row.append(Button.inline("Set to Manual Review", data=f"reskip_lid:{listing_id}"))
+            action_row.append(Button.inline("📬 Manual Review", data=f"reskip_lid:{listing_id}", style="primary"))
 
         src_url = ab._source_url({
             "supplier_username": listing.get("supplier_username") or listing.get("channel_username"),
@@ -393,17 +390,17 @@ async def send_skipped_alert(
             "source_message_id": listing.get("source_message_id") or listing.get("message_id"),
         })
         if src_url:
-            action_row.append(Button.url("Source", src_url))
+            action_row.append(Button.url(ab.texts.BTN_VIEW_BUYER, src_url))
 
         if action_row:
             buttons.append(action_row)
 
     send_buttons = buttons if buttons else None
     try:
-        await bot_client.send_message(admin_id, text, buttons=send_buttons, parse_mode="markdown")
+        await bot_client.send_message(admin_id, text, buttons=send_buttons, parse_mode="html")
     except Exception:
         try:
-            await bot_client.send_message(admin_id, text, buttons=None, parse_mode=None)
+            await bot_client.send_message(admin_id, _plain(text), buttons=None, parse_mode=None)
         except Exception:
             logger.exception(
                 "Failed to send skip alert for listing #%s (reason %s)",

@@ -840,7 +840,7 @@ class TestHardenTasks(unittest.TestCase):
         self.assertTrue(sent_buttons is None or len(sent_buttons) > 0)
 
     def test_send_skipped_alert_markup_invalid_fallback(self):
-        """If send_message fails on markdown or buttons, it falls back to buttons=None and parse_mode=None."""
+        """If send_message fails on HTML or buttons, it falls back to buttons=None and parse_mode=None."""
         import asyncio
         from telethon.errors import ReplyMarkupInvalidError
 
@@ -849,13 +849,13 @@ class TestHardenTasks(unittest.TestCase):
                 self.calls = []
             async def send_message(self, peer, text, buttons=None, parse_mode=None):
                 self.calls.append({"buttons": buttons, "parse_mode": parse_mode})
-                if parse_mode == "markdown":
+                if parse_mode == "html":
                     raise ReplyMarkupInvalidError(request=None)
 
         bot = FallbackBot()
         listing = {"id": 999, "supplier_username": "supp", "raw_text": "hello"}
         asyncio.run(self.admin_bot.send_skipped_alert(bot, 555000111, listing, "not_a_listing"))
-        # First call failed with markdown, second call succeeded with None/None
+        # First call failed with html, second call succeeded with None/None
         self.assertEqual(len(bot.calls), 2)
         self.assertIsNone(bot.calls[1]["buttons"])
         self.assertIsNone(bot.calls[1]["parse_mode"])

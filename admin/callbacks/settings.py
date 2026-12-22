@@ -13,7 +13,7 @@ async def handle(bot, event, data_str):
     # ---- Pure navigation -----------------------------------------------
     if data_str == "menu:home":
         await event.answer(ab.texts.BTN_HOME)
-        await ab._message_delete_send(event, ab._home_text(), buttons=ab._home_inline_keyboard())
+        await ab._message_delete_send(event, ab._home_text(), buttons=ab._home_inline_keyboard(), parse_mode="html")
         return True
 
     if data_str == "menu:sources":
@@ -39,7 +39,7 @@ async def handle(bot, event, data_str):
 
     if data_str == "menu:status":
         await ab._message_delete_send(
-            event, ab._status_report_text(), buttons=ab._status_buttons(), parse_mode="markdown"
+            event, ab._status_report_text(), buttons=ab._status_buttons(), parse_mode="html"
         )
         return True
 
@@ -88,7 +88,7 @@ async def handle(bot, event, data_str):
             event,
             f"🗑 **Delete header #{pos}?**\n\n{glyphs}\n\nPosts will stop drawing this header. Undo is offered after deletion.",
             buttons=[
-                [Button.inline("🗑 Yes, delete", data=f"delheader_yes:{header_id}")],
+                [Button.inline("🗑 Yes, delete", data=f"delheader_yes:{header_id}", style="danger")],
                 [Button.inline(ab.texts.BTN_CANCEL, data="menu:headers")],
             ],
             parse_mode="markdown",
@@ -164,7 +164,7 @@ async def handle(bot, event, data_str):
             await event.answer(
                 ab.texts.PAUSE_ANSWER_ON if not paused else ab.texts.PAUSE_ANSWER_OFF
             )
-            await ab._message_delete_send(event, ab._home_text(), buttons=ab._home_inline_keyboard())
+            await ab._message_delete_send(event, ab._home_text(), buttons=ab._home_inline_keyboard(), parse_mode="html")
             return True
         if home_action == "sleep":
             asleep = ab.db.is_buyer_asleep()
@@ -172,7 +172,7 @@ async def handle(bot, event, data_str):
             await event.answer(
                 ab.texts.ASLEEP_ANSWER_ON if not asleep else ab.texts.ASLEEP_ANSWER_OFF
             )
-            await ab._message_delete_send(event, ab._home_text(), buttons=ab._home_inline_keyboard())
+            await ab._message_delete_send(event, ab._home_text(), buttons=ab._home_inline_keyboard(), parse_mode="html")
             return True
         if home_action == "skipped":
             skips = ab.db.get_skipped_listings(limit=ab._PAGE_SIZE, offset=0)

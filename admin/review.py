@@ -100,7 +100,7 @@ def _published_digest(
         if src_url:
             row.append(Button.url(f"{src_disp} ↗", src_url))
         if p.get("published_message_id") and p.get("status") != "sold":
-            row.append(Button.inline(ab.texts.BTN_SOLD, data=f"sold:{p['id']}"))
+            row.append(Button.inline(ab.texts.BTN_SOLD, data=f"sold:{p['id']}", style="danger"))
         if row:
             buttons.append(row)
     if total is not None:
@@ -110,7 +110,7 @@ def _published_digest(
         if footer:
             text += f"\n\n{footer}"
         buttons.extend(ab._nav_row("pub", page, page_count))
-    buttons.append([Button.inline(ab.texts.BTN_SEARCH_POST, data="published:search")])
+    buttons.append([Button.inline(ab.texts.BTN_SEARCH_POST, data="published:search", style="primary")])
     buttons.extend(ab._home_button_row())
     return text, buttons
 
@@ -210,7 +210,7 @@ def _post_card(post: dict) -> Tuple[str, List[List[object]]]:
     if link_row:
         buttons.append(link_row)
     if post.get("published_message_id") and post.get("status") != "sold":
-        buttons.append([Button.inline(ab.texts.BTN_SOLD, data=f"sold:{post['id']}")])
+        buttons.append([Button.inline(ab.texts.BTN_SOLD, data=f"sold:{post['id']}", style="danger")])
     buttons.append([
         Button.inline(ab.texts.BTN_BACK, data="home:published"),
         Button.inline(ab.texts.BTN_HOME, data="menu:home"),

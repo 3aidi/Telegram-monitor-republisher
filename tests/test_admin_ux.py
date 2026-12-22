@@ -118,3 +118,142 @@ class TestAdminUxReorg(unittest.TestCase):
             self.assertIn("menu:home", datas)
 
         asyncio.run(_run())
+
+
+class TestUiRedesign(unittest.TestCase):
+    """Colored-button design system + Forwarders Variant A remove picker."""
+
+    def setUp(self):
+        if os.path.exists(UX_DB):
+            os.remove(UX_DB)
+        db.init_db(UX_DB)
+        db.DEFAULT_DB_PATH = UX_DB
+        import admin_bot
+
+        self.ab = admin_bot
+        self._old_admin = admin_bot.ADMIN_USER_ID
+        admin_bot.ADMIN_USER_ID = ADMIN
+        self.bot = _P5FakeBot()
+        admin_bot.setup_admin_handlers(self.bot)
+
+    def tearDown(self):
+        self.ab.ADMIN_USER_ID = self._old_admin
+        if os.path.exists(UX_DB):
+            os.remove(UX_DB)
+
+    @staticmethod
+    def _datas(buttons):
+        return [b.data.decode() for row in buttons for b in row if getattr(b, "data", None)]
+
+    def test_forwarders_fixed_buttons_and_picker(self):
+        for i in range(8):
+            db.add_forward_account(
+                f"sess_{i}", username=f"acc{i}", display_name=f"Acc {i}", db_path=UX_DB
+            )
+        text, buttons = asyncio.run(self.ab._forwarders_menu_payload())
+        # Fixed set regardless of account count; no per-account Remove buttons.
+        self.assertEqual(
+            self._datas(buttons),
+            ["fwdadd:start", "fwdjoin:confirm", "fwdremove", "menu:home"],
+        )
+        self.assertIn("<blockquote>", text)
+        self.assertTrue(buttons[0][0].style.bg_primary)  # Add = blue
+
+        # Picker page 1: 6 named rows into the existing fwddel: confirm + nav.
+        ptext, pbuttons = asyncio.run(self.ab._forwarders_remove_picker_payload(0))
+        pdatas = self._datas(pbuttons)
+        self.assertEqual(sum(d.startswith("fwddel:") for d in pdatas), 6)
+        self.assertIn("fwdremove:page:1", pdatas)
+        self.assertIn("forwarders:view", pdatas)
+        self.assertIn("Page 1 of 2", ptext)
+        # Page 2: remaining 2 rows.
+        _, p2 = asyncio.run(self.ab._forwarders_remove_picker_payload(1))
+        self.assertEqual(
+            sum(d.startswith("fwddel:") for d in self._datas(p2)), 2
+        )
+
+        async def _run():
+            await _dispatch_callback(self.bot, "fwdremove", ADMIN)
+            sent = self.bot.sent[-1]
+            self.assertIn("Remove Account", sent["text"])
+            self.assertTrue(
+                any(
+                    b.data.decode().startswith("fwddel:")
+                    for row in sent["buttons"]
+                    for b in row
+                    if getattr(b, "data", None)
+                )
+            )
+
+        asyncio.run(_run())
+
+    def test_home_pending_full_width_primary(self):
+        sid = db.add_supplier("ux_src2", channel_id=-100556, db_path=UX_DB)
+        db.insert_listing(sid, 1, None, None, "pending_approval", "r", "c", db_path=UX_DB)
+        kb = self.ab._home_inline_keyboard()
+        self.assertEqual(len(kb[0]), 1)  # Pending full-width first
+        self.assertTrue(kb[0][0].style.bg_primary)
+        self.assertIn("blockquote", self.ab._home_text())
+
+    def test_listing_actions_grouped_and_colored(self):
+        listing = {"id": 5, "status": "pending_approval",
+                   "supplier_username": "buyerchan", "source_message_id": 9}
+        rows = self.ab._listing_action_buttons(listing)
+        self.assertEqual([b.data.decode() for b in rows[0]], ["approve:5", "skip:5"])
+        self.assertTrue(rows[0][0].style.bg_success)  # Approve = green
+        self.assertEqual(rows[1][0].data.decode(), "edit:5")
+        self.assertIn("t.me/buyerchan/9", rows[1][1].url)  # Edit + Source
+
+    def test_published_quick_buttons_stay_on_list(self):
+        rows_in = [{
+            "id": 7, "post_number": 12, "status": "published",
+            "published_message_id": 42, "supplier_username": "buyerchan",
+            "source_message_id": 9, "platform_name": "Steam",
+        }]
+        old_dest = self.ab.DEST_CHANNEL
+        self.ab.DEST_CHANNEL = "@mainchan"
+        try:
+            _, buttons = self.ab._published_digest(rows_in, 0, 1)
+        finally:
+            self.ab.DEST_CHANNEL = old_dest
+        row = buttons[0]
+        urls = [b.url for b in row if getattr(b, "url", None)]
+        self.assertTrue(any("mainchan/42" in u for u in urls))   # jump to his post
+        self.assertTrue(any("buyerchan/9" in u for u in urls))   # jump to buyer
+        sold = [b for b in row if getattr(b, "data", b"") == b"sold:7"]
+        self.assertEqual(len(sold), 1)                            # Sold stays too
+        self.assertTrue(sold[0].style.bg_danger)
+
+    def test_headers_custom_emoji_entities_intact(self):
+        db.add_header([{"alt": a, "doc_id": 50 + i} for i, a in enumerate("WTB")])
+        text, entities = self.ab._headers_menu_payload(db.list_headers())
+        self.assertNotIn("━", text)
+        self.assertEqual(len(entities), 3)
+        # Each entity still points at its glyph in the (restyled) text.
+        utf16 = text.encode("utf-16-le")
+        glyphs = "".join(
+            utf16[e.offset * 2:(e.offset + e.length) * 2].decode("utf-16-le")
+            for e in entities
+        )
+        self.assertEqual(glyphs, "WTB")
+        buttons = self.ab._headers_buttons(db.list_headers())
+        self.assertTrue(buttons[0][0].style.bg_primary)  # Add Header = blue
+
+    def test_review_card_escapes_html_content(self):
+        sent = {}
+
+        class FakeBot:
+            async def send_message(self, admin_id, text, buttons=None, parse_mode=None):
+                sent.update(text=text, buttons=buttons, parse_mode=parse_mode)
+
+        listing = {
+            "id": 3, "clean_text": "WTB <b>Steam</b> & codes <script>",
+            "raw_text": "", "platform_name": "Steam",
+            "supplier_username": "a<b", "supplier_display_name": None,
+            "created_at": None,
+        }
+        asyncio.run(self.ab.send_approval_prompt(FakeBot(), ADMIN, listing))
+        self.assertEqual(sent["parse_mode"], "html")
+        self.assertIn("&lt;b&gt;Steam&lt;/b&gt; &amp; codes", sent["text"])
+        self.assertIn("<blockquote expandable>", sent["text"])
+        self.assertNotIn("━", sent["text"])

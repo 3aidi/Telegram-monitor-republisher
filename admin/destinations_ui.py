@@ -79,7 +79,7 @@ def _sources_buttons(suppliers: List[dict], page: int = 0) -> List[List[object]]
         label = f"{icon} {ab._pretty_source(s.get('channel_username'), s.get('display_name'))}"
         buttons.append([Button.inline(label, data=f"sup:{s['id']}")])
     buttons.extend(_nav_row("sup", page, page_count))
-    buttons.append([Button.inline(ab.texts.BTN_ADD_SOURCE, data="supadd")])
+    buttons.append([Button.inline(ab.texts.BTN_ADD_SOURCE, data="supadd", style="primary")])
     buttons.extend(_home_button_row())
     return buttons
 
@@ -213,7 +213,7 @@ def _destinations_buttons(destinations: List[dict], page: int = 0) -> List[List[
         # predictable tap target per destination.
         buttons.append([Button.inline(label, data=f"dest:{d['id']}")])
     buttons.extend(_nav_row("dest", page, page_count))
-    buttons.append([Button.inline(ab.texts.BTN_ADD_DEST, data="destadd")])
+    buttons.append([Button.inline(ab.texts.BTN_ADD_DEST, data="destadd", style="primary")])
     buttons.extend(_home_button_row())
     return buttons
 
@@ -258,10 +258,8 @@ async def _edit_destination_menu(event, d: dict) -> None:
     inv_link = d.get("invite_link")
     is_numeric = str(d.get("chat_id") or "").lstrip("-").isdigit()
     rows = []
-    if open_chat is not None:
-        rows.append([open_chat])
-    rows.append([Button.inline(toggle_label, data=f"desttoggle:{did}")])
-    rows.append([Button.inline(ab.texts.BTN_DELETE_PERM, data=f"destdel:{did}")])
+    toggle_btn = Button.inline(toggle_label, data=f"desttoggle:{did}")
+    rows.append([open_chat, toggle_btn] if open_chat is not None else [toggle_btn])
     if inv_link:
         rows.append([
             Button.inline("🔗 Update Link", data=f"destlink:{did}"),
@@ -269,6 +267,7 @@ async def _edit_destination_menu(event, d: dict) -> None:
         ])
     elif is_numeric:
         rows.append([Button.inline("🔗 Set Invite Link", data=f"destlink:{did}")])
+    rows.append([Button.inline(ab.texts.BTN_DELETE_PERM, data=f"destdel:{did}", style="danger")])
     rows.append([Button.inline(ab.texts.BTN_BACK, data="menu:destinations")])
     header = ab.texts.DEST_HEADER.format(
         icon=icon,
@@ -311,72 +310,100 @@ async def _resolve_destination_peer(target) -> Optional[object]:
     return None
 
 
+def _forwarder_status(acct: dict, idx: int, connected_sessions) -> str:
+    """One account's status label, shared by the list and the remove picker."""
+    if not acct.get("active"):
+        return "⏸️ Paused"
+    s_name = acct.get("session_name")
+    is_conn = s_name in connected_sessions or (
+        len(ab.forward_clients_ref) >= idx
+        and getattr(ab.forward_clients_ref[idx - 1], "is_connected", lambda: False)()
+    )
+    return "🟢 Ready" if is_conn else "⚪ Offline"
+
+
+def _connected_session_names() -> set:
+    names = set()
+    for cl in ab.forward_clients_ref:
+        try:
+            if hasattr(cl, "session") and hasattr(cl.session, "filename"):
+                fn = os.path.splitext(os.path.basename(str(cl.session.filename or "")))[0]
+                if fn:
+                    names.add(fn)
+        except Exception:
+            pass
+    return names
+
+
+def _forwarder_display(acct: dict) -> str:
+    display = acct.get("display_name") or acct.get("phone") or acct.get("session_name") or "?"
+    username_part = f" (@{acct['username']})" if acct.get("username") else ""
+    return f"{display}{username_part}"
+
+
 async def _forwarders_menu_payload() -> Tuple[str, List[List[object]]]:
-    """Render the forwarder accounts pool dashboard and action buttons."""
+    """Forwarder accounts pool dashboard (HTML; send with parse_mode='html').
+
+    Variant A: the button set is fixed no matter how many accounts exist —
+    Add (blue) + Auto-Join, one Remove Account entry, Home. Removal itself
+    goes through the picker (_forwarders_remove_picker_payload) into the
+    existing fwddel: confirmation."""
     accounts = await ab.db.run_async(ab.db.list_forward_accounts)
     active_count = sum(1 for a in accounts if a.get("active"))
 
     header = (
-        f"👥 **Forwarders** ({active_count} active)\n"
-        f"{ab.texts.LINE}\n"
-        f"Posts are forwarded to groups with cascading failover:\n"
-        f"• **1st account** forwards\n"
-        f"• If restricted/banned, **2nd account** takes over\n"
-        f"• Stops on success and proceeds to the next group\n\n"
+        f"👥 <b>Forwarders</b> · {active_count} active\n"
+        "Cascading failover: 1st forwards, 2nd takes over if restricted.\n\n"
     )
-
-    body_lines = []
     if not accounts:
-        body_lines.append("_No dedicated forwarder accounts added yet._\n_The main listener account is currently used as fallback._")
+        body = (
+            "<blockquote><i>No dedicated forwarder accounts added yet.\n"
+            "The main listener account is used as fallback.</i></blockquote>"
+        )
     else:
-        connected_sessions = set()
-        for cl in ab.forward_clients_ref:
-            try:
-                if hasattr(cl, "session") and hasattr(cl.session, "filename"):
-                    fn = os.path.splitext(os.path.basename(str(cl.session.filename or "")))[0]
-                    if fn:
-                        connected_sessions.add(fn)
-            except Exception:
-                pass
-
+        connected = _connected_session_names()
+        lines = []
         for idx, acct in enumerate(accounts, start=1):
-            s_name = acct.get("session_name")
-            display = acct.get("display_name") or acct.get("phone") or s_name
-            username_part = f" (@{acct['username']})" if acct.get("username") else ""
-
-            is_conn = s_name in connected_sessions or (
-                len(ab.forward_clients_ref) >= idx and getattr(ab.forward_clients_ref[idx - 1], "is_connected", lambda: False)()
+            lines.append(
+                f"<b>{idx}.</b> {ab._esc_html(_forwarder_display(acct))}\n"
+                f"    └ {_forwarder_status(acct, idx, connected)}"
             )
-            status_icon = "🟢 Ready" if is_conn else "⚪ Offline"
-            if not acct.get("active"):
-                status_icon = "⏸️ Paused"
-
-            body_lines.append(f"**{idx}.** {ab._esc_md(display)}{ab._esc_md(username_part)}\n    └ Status: {status_icon}")
-
-    full_text = header + "\n\n".join(body_lines) + f"\n\n{ab.texts.LINE}"
+        body = "<blockquote>" + "\n".join(lines) + "</blockquote>"
 
     buttons: List[List[object]] = [
         [
-            Button.inline("Add Forwarder", data="fwdadd:start"),
-            Button.inline("Auto-Join Groups", data="fwdjoin:confirm"),
+            Button.inline("➕ Add Forwarder", data="fwdadd:start", style="primary"),
+            Button.inline("🚀 Auto-Join Groups", data="fwdjoin:confirm"),
         ]
     ]
-
     if accounts:
-        del_row: List[object] = []
-        for idx, a in enumerate(accounts, start=1):
-            name = str(a.get("display_name") or a.get("username") or a.get("session_name") or idx)
-            lbl = f"Remove {name}"[:32]
-            del_row.append(Button.inline(lbl, data=f"fwddel:{a['id']}"))
-            if len(del_row) == 2:
-                buttons.append(del_row)
-                del_row = []
-        if del_row:
-            buttons.append(del_row)
-
+        buttons.append([Button.inline("🗑 Remove Account", data="fwdremove")])
     buttons.extend(_home_button_row())
+    return header + body, buttons
 
-    return full_text, buttons
+
+async def _forwarders_remove_picker_payload(page: int = 0) -> Tuple[str, List[List[object]]]:
+    """Variant A picker: one named row per account -> existing fwddel: confirm.
+
+    Paginates past 6 accounts so the picker never grows unbounded either."""
+    accounts = await ab.db.run_async(ab.db.list_forward_accounts)
+    if not accounts:
+        return await _forwarders_menu_payload()
+    start, end, page_count, _, _ = _page_window(len(accounts), page)
+    connected = _connected_session_names()
+    buttons: List[List[object]] = []
+    for idx in range(start, end):
+        acct = accounts[idx]
+        dot = _forwarder_status(acct, idx + 1, connected).split(" ", 1)[0]
+        label = f"{dot} {idx + 1} · {_forwarder_display(acct)}"[:48]
+        buttons.append([Button.inline(label, data=f"fwddel:{acct['id']}")])
+    buttons.extend(_nav_row("fwdremove", page, page_count))
+    buttons.append([Button.inline(ab.texts.BTN_BACK, data="forwarders:view")])
+    footer = _page_footer(page, page_count)
+    text = "🗑 <b>Remove Account</b>\nTap the account to remove:"
+    if footer:
+        text += f"\n\n{footer}"
+    return text, buttons
 
 
 async def _run_add_destination_flow(event, text: str, fwd=None) -> None:
@@ -539,7 +566,7 @@ async def _run_add_destination_flow(event, text: str, fwd=None) -> None:
     await event.reply(
         ab.texts.DEST_UNVERIFIED_PROMPT.format(name=_destination_markup(text)),
         buttons=[
-            [Button.inline(ab.texts.BTN_ADD_ANYWAY, data="destaddunresolved")],
+            [Button.inline(ab.texts.BTN_ADD_ANYWAY, data="destaddunresolved", style="success")],
             [Button.inline(ab.texts.BTN_CANCEL_X, data="wiz:cancel")],
         ],
     )
@@ -635,22 +662,29 @@ def _home_button_row() -> List[List[object]]:
 
 
 def _home_text() -> str:
+    """Home header + KPI quote panel (HTML; send with parse_mode='html')."""
     paused = ab.db.is_paused()
-    state_badge = "⏸️ **Paused**" if paused else "🟢 **Running**"
+    state_badge = "⏸️ <b>Paused</b>" if paused else "🟢 <b>Running</b>"
     asleep_badge = "💤 Away" if ab.db.is_buyer_asleep() else "☀️ Online"
+    text = f"⚡ <b>Home</b> — {state_badge} | {asleep_badge}"
     try:
         stats = ab.db.get_today_stats()
-        pub = stats.get("published", 0)
-        pend = stats.get("pending", 0)
-        skip = stats.get("total_skipped", 0)
-        kpi = f"\n📊 Today: `{pub}` published · `{pend}` pending now · `{skip}` skipped"
+        text += (
+            "\n\n<blockquote>📊 Today: "
+            f"<b>{stats.get('published', 0)}</b> published · "
+            f"<b>{stats.get('pending', 0)}</b> pending now · "
+            f"<b>{stats.get('total_skipped', 0)}</b> skipped</blockquote>"
+        )
     except Exception:
-        kpi = ""
-    return f"⚡ **Home** — {state_badge} | {asleep_badge}{kpi}"
+        pass
+    return text
 
 
 def _home_inline_keyboard() -> List[List[object]]:
-    """The one canonical navigation: inline buttons on the Home message."""
+    """The one canonical navigation: inline buttons on the Home message.
+
+    Pending is the daily action: full-width on top, blue while the queue is
+    non-empty. Then pairs by job, Settings full-width last."""
     pause_label = ab.texts.BTN_RESUME if ab.db.is_paused() else ab.texts.BTN_PAUSE
     sleep_label = ab.texts.BTN_AWAKE if ab.db.is_buyer_asleep() else ab.texts.BTN_ASLEEP
     try:
@@ -659,16 +693,17 @@ def _home_inline_keyboard() -> List[List[object]]:
         pend = 0
     pending_label = f"⏳ Pending ({pend})" if pend else "⏳ Pending"
     return [
-        [Button.inline(pending_label, data="home:pending"),
-         Button.inline("✅ Published", data="home:published")],
+        [Button.inline(pending_label, data="home:pending",
+                       style="primary" if pend else None)],
+        [Button.inline("✅ Published", data="home:published"),
+         Button.inline("🚫 Skipped", data="home:skipped")],
         [Button.inline("📋 Sources", data="menu:sources"),
          Button.inline(ab.DESTINATIONS_BTN, data="menu:destinations")],
-        [Button.inline("🚫 Skipped", data="home:skipped"),
-         Button.inline("📊 Status", data="menu:status")],
+        [Button.inline("📊 Status", data="menu:status"),
+         Button.inline("👥 Forwarders", data="forwarders:view")],
         [Button.inline(pause_label, data="home:toggle"),
          Button.inline(sleep_label, data="home:sleep")],
-        [Button.inline("👥 Forwarders", data="forwarders:view"),
-         Button.inline("⚙️ Settings", data="menu:settings")],
+        [Button.inline("⚙️ Settings", data="menu:settings")],
     ]
 
 
@@ -679,7 +714,7 @@ def _settings_payload() -> Tuple[str, List[List[object]]]:
         "• Headers: custom-emoji pool for post headers"
     )
     buttons = [
-        [Button.inline(ab.texts.BTN_MAIN_CHANNEL, data="mainchan:view")],
+        [Button.inline(ab.texts.BTN_MAIN_CHANNEL, data="mainchan:view", style="primary")],
         [Button.inline("🅰 Headers", data="menu:headers")],
         [Button.inline(ab.texts.BTN_HOME, data="menu:home")],
     ]
@@ -688,7 +723,7 @@ def _settings_payload() -> Tuple[str, List[List[object]]]:
 
 def _status_buttons() -> List[List[object]]:
     return [
-        [Button.inline("📊 Destination Health", data="desthealth:view")],
+        [Button.inline("📊 Destination Health", data="desthealth:view", style="primary")],
         [Button.inline(ab.texts.BTN_HOME, data="menu:home")],
     ]
 
@@ -706,7 +741,7 @@ def _status_report_text() -> str:
         if not (s['processed'] or s['published'] or s['skipped']):
             zero_sources += 1
             continue
-        handle = ab._esc_md(ab._pretty_source(s.get("channel_username"), s.get("supplier_display_name")))
+        handle = ab._esc_html(ab._pretty_source(s.get("channel_username"), s.get("supplier_display_name")))
         supplier_lines.append(
             ab.texts.STATUS_SUPPLIER_LINE.format(
                 name=handle,
@@ -727,7 +762,7 @@ def _status_report_text() -> str:
     reason_text = "\n".join(reason_lines)
 
     curr_dest = ab.get_dest_channel()
-    main_channel_info = f"• Main Channel: {_main_channel_display()}\n" if curr_dest else ""
+    main_channel_info = f"• Main Channel: {ab._esc_html(curr_dest)}\n" if curr_dest else ""
 
     msg = (
         ab.texts.STATUS_HEADER
@@ -745,5 +780,5 @@ def _status_report_text() -> str:
     if ab.db.is_paused():
         msg = ab.texts.STATUS_PAUSED_BANNER + msg
     if ab.db.get_setting("user_client_premium") == "0":
-        msg = "⚠️ *User Client is not Telegram Premium* — custom-emoji headers and flags may not render.\n\n" + msg
+        msg = "⚠️ <i>User Client is not Telegram Premium</i> — custom-emoji headers and flags may not render.\n\n" + msg
     return msg

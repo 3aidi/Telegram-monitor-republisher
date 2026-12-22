@@ -15,7 +15,7 @@ def register(bot, check_admin):
         if not await check_admin(event):
             return
         await event.reply(
-            ab._home_text(), buttons=ab._home_inline_keyboard(), parse_mode="markdown"
+            ab._home_text(), buttons=ab._home_inline_keyboard(), parse_mode="html"
         )
 
     @bot.on(events.NewMessage(pattern=r"^(?:/help|❓ Help)$"))
@@ -56,7 +56,7 @@ def register(bot, check_admin):
             )
         else:
             await event.reply(
-                text + "\nTap **➕ Add Source** to configure your first one.",
+                text + "\nTap ➕ Add Source to configure your first one.",
                 buttons=ab._sources_buttons(suppliers),
                 parse_mode=None,
             )
@@ -189,7 +189,7 @@ def register(bot, check_admin):
         if not await check_admin(event):
             return
         text, buttons = await ab._forwarders_menu_payload()
-        await event.reply(text, buttons=buttons, parse_mode="markdown")
+        await event.reply(text, buttons=buttons, parse_mode="html")
 
     @bot.on(events.NewMessage(pattern=r"^/removesupplier(?:\s+(.+))?"))
     async def handle_remove_supplier(event):
@@ -259,7 +259,7 @@ def register(bot, check_admin):
         await event.reply(
             ab.texts.RESEED_ASK.format(preview=preview),
             buttons=[
-                [Button.inline(ab.texts.BTN_RESEED_YES, data="reseed:yes")],
+                [Button.inline(ab.texts.BTN_RESEED_YES, data="reseed:yes", style="success")],
                 [Button.inline(ab.texts.BTN_CANCEL_X, data="wiz:cancel")],
             ],
         )
@@ -268,7 +268,7 @@ def register(bot, check_admin):
     async def handle_status(event):
         if not await check_admin(event):
             return
-        await event.reply(ab._status_report_text(), buttons=ab._status_buttons(), parse_mode="markdown")
+        await event.reply(ab._status_report_text(), buttons=ab._status_buttons(), parse_mode="html")
 
     @bot.on(events.NewMessage(pattern=r"^(?:/pending|⏳ Pending|/review|⏳ Review)"))
     async def handle_pending(event):
@@ -299,7 +299,7 @@ def register(bot, check_admin):
             return
         confirm_buttons = [
             [
-                Button.inline(ab.texts.BTN_SKIP_ALL_YES, data="confirm_skip_all_pending"),
+                Button.inline(ab.texts.BTN_SKIP_ALL_YES, data="confirm_skip_all_pending", style="danger"),
                 Button.inline(ab.texts.BTN_CANCEL, data="cancel_skip_all"),
             ]
         ]
@@ -374,7 +374,7 @@ def register(bot, check_admin):
         await event.reply(
             ab.texts.SOLD_CONFIRM.format(post=post.get("post_number") or arg),
             buttons=[
-                [Button.inline(ab.texts.BTN_SOLD_YES, data=f"sold_yes:{post['id']}")],
+                [Button.inline(ab.texts.BTN_SOLD_YES, data=f"sold_yes:{post['id']}", style="danger")],
                 [Button.inline(ab.texts.BTN_CANCEL, data="menu:home")],
             ],
             parse_mode="markdown",
@@ -457,8 +457,8 @@ def register(bot, check_admin):
         text = ab.format_destination_health_report(rows)
         dead = [r for r in rows if r.get("is_dead")]
         health_btns = [
-            [Button.inline("⬅ Back to Status", data="menu:status")],
-            [Button.inline("🔄 Refresh", data="desthealth:view")],
+            [Button.inline("⬅ Back to Status", data="menu:status"),
+             Button.inline("🔄 Refresh", data="desthealth:view")],
             [Button.inline(ab.texts.BTN_HOME, data="menu:home")],
         ]
         if not text:
@@ -476,7 +476,7 @@ def register(bot, check_admin):
 
         buttons = []
         if dead:
-            buttons.append([Button.inline(f"Delete All Dead ({len(dead)})", data="destdel:all_dead")])
+            buttons.append([Button.inline(f"🗑 Delete All Dead ({len(dead)})", data="destdel:all_dead", style="danger")])
         buttons.extend(health_btns)
         await event.reply(text, buttons=buttons, parse_mode="html")
 

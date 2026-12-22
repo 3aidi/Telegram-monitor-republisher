@@ -91,7 +91,7 @@ async def _edit_supplier_menu(event, s: dict) -> None:
         ),
         buttons=[
             [Button.inline(toggle_label, data=f"suptoggle:{sid}")],
-            [Button.inline(ab.texts.BTN_DELETE_PERM, data=f"supdel:{sid}")],
+            [Button.inline(ab.texts.BTN_DELETE_PERM, data=f"supdel:{sid}", style="danger")],
             [Button.inline(ab.texts.BTN_BACK, data="menu:sources")],
         ],
     )
@@ -203,7 +203,7 @@ async def _run_add_supplier_flow(event, text: str, fwd=None) -> None:
     await event.reply(
         ab.texts.SOURCE_UNRESOLVED_ASK.format(text=text[:60]),
         buttons=[
-            [Button.inline(ab.texts.BTN_ADD_ANYWAY, data="supaddunresolved")],
+            [Button.inline(ab.texts.BTN_ADD_ANYWAY, data="supaddunresolved", style="success")],
             [Button.inline(ab.texts.BTN_CANCEL, data="wiz:cancel")],
         ],
         parse_mode=None,

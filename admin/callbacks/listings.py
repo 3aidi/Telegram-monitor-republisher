@@ -138,7 +138,7 @@ async def handle(bot, event, data_str):
             event,
             warn,
             buttons=[
-                [Button.inline("📬 Review anyway", data=f"reskip_yes:{skip_id}")],
+                [Button.inline("📬 Review anyway", data=f"reskip_yes:{skip_id}", style="success")],
                 [Button.inline(ab.texts.BTN_BACK, data="home:skipped")],
             ],
             parse_mode="markdown",
@@ -258,7 +258,7 @@ async def handle(bot, event, data_str):
             event,
             ab.texts.SOLD_CONFIRM.format(post=post_num),
             buttons=[
-                [Button.inline(ab.texts.BTN_SOLD_YES, data=f"sold_yes:{lid}")],
+                [Button.inline(ab.texts.BTN_SOLD_YES, data=f"sold_yes:{lid}", style="danger")],
                 [Button.inline(ab.texts.BTN_CANCEL, data="home:published")],
             ],
             parse_mode="markdown",
@@ -287,7 +287,7 @@ async def handle(bot, event, data_str):
         await event.answer()
         confirm_buttons = [
             [
-                Button.inline(ab.texts.BTN_SKIP_ALL_YES, data="confirm_skip_all_pending"),
+                Button.inline(ab.texts.BTN_SKIP_ALL_YES, data="confirm_skip_all_pending", style="danger"),
                 Button.inline(ab.texts.BTN_CANCEL, data="cancel_skip_all"),
             ]
         ]
