@@ -5,7 +5,12 @@ import os
 import unittest
 
 import storage.db as db
-from tests._common import _P5FakeBot, _dispatch_callback, _dispatch_message
+from tests._common import (
+    _P5FakeBot,
+    _dispatch_callback,
+    _dispatch_message,
+    _dispatch_wizard,
+)
 
 UX_DB = "test_admin_ux.db"
 ADMIN = 777001
@@ -61,6 +66,39 @@ class TestAdminUxReorg(unittest.TestCase):
             self.assertEqual(db.is_buyer_asleep(), not was)
             await _dispatch_callback(self.bot, "home:sleep", ADMIN)
             self.assertEqual(db.is_buyer_asleep(), was)
+
+        asyncio.run(_run())
+
+    def test_reply_keyboard_home_pending_published(self):
+        rows = self.ab._home_keyboard()
+        self.assertEqual(len(rows), 1)
+        labels = [b.button.text for b in rows[0]]
+        self.assertEqual(labels, ["🏠 Home", "⏳ Pending", "✅ Published"])
+        db.insert_listing(self.sid, 9, None, None, "pending_approval",
+                          "r", "c", db_path=UX_DB)
+        labels = [b.button.text for b in self.ab._home_keyboard()[0]]
+        self.assertEqual(labels[1], "⏳ Pending (1)")
+
+    def test_reply_keyboard_taps_route(self):
+        db.insert_listing(self.sid, 9, None, None, "pending_approval",
+                          "r", "c", db_path=UX_DB)
+
+        async def _run():
+            # Counted label still routes to Pending (prefix match), and a
+            # wizard waiting for input must not swallow the tap.
+            await _dispatch_message(self.bot, "⏳ Pending (1)",
+                                    sender_id=ADMIN)
+            self.assertTrue(self._sent_texts())
+            self.ab._wizard_state[ADMIN] = {"step": "add"}
+            await _dispatch_wizard(self.bot, "⏳ Pending (1)",
+                                   sender_id=ADMIN)
+            self.assertNotIn(ADMIN, self.ab._wizard_state)
+            ev = await _dispatch_message(self.bot, "✅ Published",
+                                         sender_id=ADMIN)
+            self.assertTrue(any("published" in r["text"].lower()
+                                for r in ev.replies))
+            ev = await _dispatch_message(self.bot, "🏠 Home", sender_id=ADMIN)
+            self.assertIn("Home", ev.replies[-1]["text"])
 
         asyncio.run(_run())
 

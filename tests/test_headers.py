@@ -194,14 +194,16 @@ class TestCustomEmojiHeaders(unittest.TestCase):
 
     def test_header_buttons_are_not_on_the_home_screens(self):
         """Headers live under Settings: Home carries Settings, not Headers
-        directly, and the reply keyboard is a single Home button."""
+        directly, and the reply keyboard is Home | Pending | Published."""
         import admin_bot
         reply_labels = [b.button.text for row in admin_bot._home_keyboard() for b in row]
         inline_datas = [b.data.decode() for row in admin_bot._home_inline_keyboard()
                         for b in row]
         self.assertNotIn(admin_bot.HEADERS_BTN, reply_labels)
         self.assertNotIn("home:headers", inline_datas)
-        self.assertEqual(reply_labels, ["🏠 Home"])
+        self.assertEqual(reply_labels[0], "🏠 Home")
+        self.assertTrue(reply_labels[1].startswith("⏳ Pending"))
+        self.assertEqual(reply_labels[2], "✅ Published")
         for data in ("home:pending", "home:published", "menu:sources",
                       "menu:destinations", "home:skipped", "menu:status",
                       "home:toggle", "home:sleep", "forwarders:view",

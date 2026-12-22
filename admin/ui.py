@@ -196,14 +196,24 @@ def _headers_delete_picker_payload(
 
 
 def _home_keyboard() -> List[List[object]]:
-    """Persistent reply keyboard, reduced to one Home button.
+    """Persistent reply keyboard: Home | Pending | Published.
 
-    Canonical navigation is the inline Home message; the old 6-button reply
-    keyboard duplicated it with different labels. One 🏠 Home button keeps
-    1-tap return from anywhere without a second menu. Old labels still route
-    (handlers unchanged) so cached keyboards keep working.
+    The three daily taps, 1-tap from anywhere; everything else stays on the
+    inline Home message. Pending carries the live queue count when non-zero
+    (refreshed whenever a message re-sends this keyboard); its text handler
+    matches by prefix, so taps route whatever the count. Old labels still
+    route so cached keyboards keep working.
     """
-    return [[Button.text("🏠 Home", resize=True)]]
+    try:
+        pend = ab.db.count_pending_listings()
+    except Exception:
+        pend = 0
+    pending_label = f"⏳ Pending ({pend})" if pend else "⏳ Pending"
+    return [[
+        Button.text("🏠 Home", resize=True),
+        Button.text(pending_label, resize=True),
+        Button.text("✅ Published", resize=True),
+    ]]
 
 
 def _tgram_chat_link(chat_ref: Optional[str], message_id: Optional[int]) -> Optional[str]:
