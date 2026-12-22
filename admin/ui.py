@@ -144,7 +144,7 @@ def _headers_buttons(headers: List[dict], undo_header_id: Optional[int] = None) 
     The WTB custom emoji stay in the message text above — premium emoji
     don't render in buttons, so no per-header buttons here."""
     buttons: List[List[object]] = [
-        [Button.inline("➕ Add Header", data="headeradd", style="primary")]
+        [Button.inline("Add Header", data="headeradd", style="primary")]
     ]
     if undo_header_id:
         buttons.append([Button.inline("↩ Undo delete", data=f"undoheader:{undo_header_id}")])

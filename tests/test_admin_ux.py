@@ -58,7 +58,7 @@ class TestAdminUxReorg(unittest.TestCase):
         db.insert_listing(self.sid, 1, None, None, "pending_approval",
                           "r", "c", db_path=UX_DB)
         labels = [b.text for row in self.ab._home_inline_keyboard() for b in row]
-        self.assertIn("⏳ Pending (1)", labels)
+        self.assertIn("Pending (1)", labels)
 
         async def _run():
             was = db.is_buyer_asleep()

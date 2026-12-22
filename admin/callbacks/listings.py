@@ -138,7 +138,7 @@ async def handle(bot, event, data_str):
             event,
             warn,
             buttons=[
-                [Button.inline("📬 Review anyway", data=f"reskip_yes:{skip_id}", style="success")],
+                [Button.inline("Review anyway", data=f"reskip_yes:{skip_id}", style="success")],
                 [Button.inline(ab.texts.BTN_BACK, data="home:skipped")],
             ],
             parse_mode="markdown",

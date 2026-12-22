@@ -166,7 +166,7 @@ async def send_edit_rejected_alert(
     )
     buttons = [
         [
-            Button.inline("✅ Apply", data=f"apply_edit:{listing_id}", style="success"),
+            Button.inline("Apply", data=f"apply_edit:{listing_id}", style="success"),
             Button.inline("🚫 Ignore", data=f"ignore_edit:{listing_id}"),
         ]
     ]
@@ -341,7 +341,7 @@ async def send_skipped_alert(
         buttons = []
         action_row = []
         if listing_id:
-            action_row.append(Button.inline("📬 Manual Review", data=f"reskip_lid:{listing_id}", style="primary"))
+            action_row.append(Button.inline("Manual Review", data=f"reskip_lid:{listing_id}", style="primary"))
 
         src_url = ab._source_url({
             "supplier_username": listing.get("supplier_username") or listing.get("channel_username"),
@@ -382,7 +382,7 @@ async def send_skipped_alert(
         buttons = []
         action_row = []
         if listing_id:
-            action_row.append(Button.inline("📬 Manual Review", data=f"reskip_lid:{listing_id}", style="primary"))
+            action_row.append(Button.inline("Manual Review", data=f"reskip_lid:{listing_id}", style="primary"))
 
         src_url = ab._source_url({
             "supplier_username": listing.get("supplier_username") or listing.get("channel_username"),

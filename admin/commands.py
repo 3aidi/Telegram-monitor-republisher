@@ -476,7 +476,7 @@ def register(bot, check_admin):
 
         buttons = []
         if dead:
-            buttons.append([Button.inline(f"🗑 Delete All Dead ({len(dead)})", data="destdel:all_dead", style="danger")])
+            buttons.append([Button.inline(f"Delete All Dead ({len(dead)})", data="destdel:all_dead", style="danger")])
         buttons.extend(health_btns)
         await event.reply(text, buttons=buttons, parse_mode="html")
 
