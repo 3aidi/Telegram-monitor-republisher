@@ -382,7 +382,7 @@ class TestDestinationsForwarding(unittest.TestCase):
         public = dict(base, chat_id="@otc_market_binance")
         out = asyncio.run(render(public))
         self.assertEqual(out["text"].splitlines()[:3],
-                         ["🟢 **OTC_Market_Binance**", "Status: Active",
+                         ["🟢 **OTC\\_Market\\_Binance**", "Status: Active",
                           "ID: [@otc_market_binance](https://t.me/otc_market_binance)"])
         rows = out["buttons"]
         self.assertEqual(rows[0][0].text, "Open Chat")
@@ -392,7 +392,7 @@ class TestDestinationsForwarding(unittest.TestCase):
                if getattr(b, "data", None) is not None]
         self.assertEqual(cbs, ["desttoggle:7", "destdel:7", "menu:destinations"])
         self.assertEqual([r[0].text for r in rows[1:]],
-                         ["Pause", "Delete Permanently", "Back"])
+                         ["Pause", "Delete Permanently", "⬅ Back"])
 
         # Private destination: no link row, plain numeric ID, same callbacks.
         out = asyncio.run(render(dict(base, chat_id="-1001234567890", active=0)))
@@ -912,15 +912,16 @@ class TestDestinationsForwarding(unittest.TestCase):
             self.assertIn(needle, src_admin)
 
     def test_destinations_reply_keyboard_button_exact_text(self):
-        """The reply-keyboard button the admin sees must be exactly
-        '📥 Destinations' (Telegram sends the button text back as a plain
-        message, so the router must match this text character-for-character)."""
+        """Destinations is an inline Home button labelled exactly
+        '📥 Destinations'; the reply keyboard is a single Home button."""
         import admin_bot as admin_mod
 
         with mock.patch("storage.db.is_paused", return_value=False), \
              mock.patch("storage.db.is_buyer_asleep", return_value=False):
             labels = [b.button.text for row in admin_mod._home_keyboard() for b in row]
-        self.assertIn("📥 Destinations", labels)
+        self.assertEqual(labels, ["🏠 Home"])
+        inline = [b.text for row in admin_mod._home_inline_keyboard() for b in row]
+        self.assertIn("📥 Destinations", inline)
 
     def test_destinations_button_text_routes_to_menu(self):
         """Logical routing check mirroring Telethon's own matching: the
@@ -947,11 +948,9 @@ class TestDestinationsForwarding(unittest.TestCase):
                 f"'{text}' must route to the Destinations menu",
             )
 
-        self.assertTrue(
-            any(
-                re.compile(admin_mod.DESTINATIONS_ROUTE_RE).match(t) for t in labels
-            ),
-            "the reply-keyboard Destinations button text must match the router",
+        # Old reply keyboards still send the label as text; router matches it.
+        self.assertIsNotNone(
+            re.compile(admin_mod.DESTINATIONS_ROUTE_RE).match("📥 Destinations")
         )
 
         self.assertIsNone(

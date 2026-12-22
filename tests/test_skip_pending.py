@@ -128,8 +128,8 @@ class TestSkipAllAndPendingExpiration(unittest.TestCase):
             for a in audits:
                 self.assertEqual(a["actor_id"], 777888)
 
-    def test_review_card_buttons_include_skip_all(self):
-        """Review cards include the Skip All Pending button."""
+    def test_review_card_buttons_exclude_skip_all(self):
+        """Skip All is off every card (bulk action); /skipall still exists."""
         import admin_bot
         from core import texts
 
@@ -145,15 +145,15 @@ class TestSkipAllAndPendingExpiration(unittest.TestCase):
             getattr(b, "data", None).decode() if isinstance(getattr(b, "data", None), bytes) else getattr(b, "data", None)
             for row in buttons for b in row
         ]
-        self.assertIn("skip_all_pending", flat_data)
-        flat_text = [getattr(b, "text", "") for row in buttons for b in row]
-        self.assertIn(texts.BTN_SKIP_ALL, flat_text)
+        self.assertNotIn("skip_all_pending", flat_data)
+        self.assertIn("approve:999", flat_data)
 
-    def test_bot_menu_contains_skipall(self):
-        """BOT_MENU contains skipall command."""
+    def test_bot_menu_excludes_skipall(self):
+        """BOT_MENU is the core six; /skipall remains a typed command."""
         import admin_bot
         menu = [c for c, _ in admin_bot.BOT_MENU]
-        self.assertIn("skipall", menu)
+        self.assertNotIn("skipall", menu)
+        self.assertEqual(len(menu), 6)
 
     def test_admin_skip_all_pending_callback_flow(self):
         """Tapping skip_all_pending shows confirmation, confirm_skip_all_pending bulk skips, cancel restores."""

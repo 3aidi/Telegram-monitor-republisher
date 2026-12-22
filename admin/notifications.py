@@ -42,6 +42,9 @@ async def send_approval_prompt(
     else:
         header = ab.texts.REVIEW_HEADER.format(reason=reason_label, id=listing_id)
     price_info = ab.texts.REVIEW_PRICE
+    age = ab._relative_time(listing.get("created_at"))
+    if age:
+        price_info += "\n" + ab.texts.REVIEW_AGE.format(age=age)
 
     platform_display = platform.title() if platform and platform != "Unknown" else ab.texts.REVIEW_PLATFORM_NONE
 
@@ -73,9 +76,6 @@ async def send_approval_prompt(
             Button.inline(ab.texts.BTN_EDIT,    data=f"edit:{listing_id}"),
             Button.inline(ab.texts.BTN_APPROVE, data=f"approve:{listing_id}"),
             Button.inline(ab.texts.BTN_SKIP,    data=f"skip:{listing_id}"),
-        ],
-        [
-            Button.inline(ab.texts.BTN_SKIP_ALL, data="skip_all_pending"),
         ],
     ]
     buttons.extend(ab._channel_view_buttons(listing))
@@ -207,8 +207,6 @@ async def send_published_alert(
     )
 
     buttons = ab._channel_view_buttons(listing)
-    if listing_id:
-        buttons.append([Button.inline("Sold", data=f"sold:{listing_id}")])
 
     send_buttons = buttons if buttons else None
     try:

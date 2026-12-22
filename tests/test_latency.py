@@ -238,7 +238,7 @@ class TestLatencyAndDelaysPerformance(unittest.IsolatedAsyncioTestCase):
         # Dashboard rendering
         db.add_forward_account("sess_1", phone="+12345", username="user1", display_name="User 1", db_path=self._test_db)
         text, buttons = asyncio.run(admin_bot._forwarders_menu_payload())
-        self.assertIn("Forwarder Accounts Pool", text)
+        self.assertIn("Forwarders", text)
         self.assertTrue(any("Add" in getattr(b, "text", "") for row in buttons for b in row))
 
         # Cleanup

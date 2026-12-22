@@ -34,6 +34,12 @@ def register(bot, check_admin):
             return
         # Consumed regardless of the outcome — see the docstring.
         ab._wizard_state.pop(ab.ADMIN_USER_ID, None)
+        if (getattr(event, "text", "") or "").strip() == "/cancel":
+            await event.reply(
+                ab.texts.CANCELLED, buttons=ab._headers_buttons(ab.db.list_headers()),
+                parse_mode="markdown",
+            )
+            return
 
         message = getattr(event, "message", None)
         spans = ab._custom_emoji_spans(message)
@@ -132,6 +138,9 @@ def register(bot, check_admin):
         if not text:
             return
         text = text.strip()
+        if text == "/cancel":
+            ab._wizard_state.pop(ab.ADMIN_USER_ID, None)
+            return
         if text.startswith("/"):
             return
         # Menu taps must not be swallowed while a wizard is waiting.
@@ -139,8 +148,10 @@ def register(bot, check_admin):
         # it costs nothing, and if the label is ever re-added to a keyboard the
         # allowlist must already be covering it.
         if text in ("📊 Status", "⏳ Pending", "📋 Sources", ab.DESTINATIONS_BTN,
-                    "⏸ All Stop", "▶ All Start", "❓ Help", "✅ Published",
-                    "💤 I'm Asleep", "☀️ I'm Awake", ab.HEADERS_BTN):
+                    "⏸ All Stop", "▶ All Start", "⏸ Pause", "▶ Resume", "❓ Help",
+                    "✅ Published", "🚫 Skipped", "🏠 Home", "👥 Forwarders",
+                    "⚙️ Settings", "💤 I'm Asleep", "☀️ I'm Awake",
+                    "💤 Sleep", "☀️ Wake", ab.HEADERS_BTN):
             ab._wizard_state.pop(ab.ADMIN_USER_ID, None)
             return
 

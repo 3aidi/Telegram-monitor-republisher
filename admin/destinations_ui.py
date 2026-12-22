@@ -47,7 +47,7 @@ def _nav_row(
         return []
     row = []
     if page > 0:
-        row.append(Button.inline(ab.texts.BTN_BACK, data=f"{kind}:page:{page - 1}"))
+        row.append(Button.inline(ab.texts.BTN_PREV, data=f"{kind}:page:{page - 1}"))
     if page + 1 < page_count:
         row.append(Button.inline(ab.texts.BTN_NEXT, data=f"{kind}:page:{page + 1}"))
     return [row] if row else []
@@ -78,8 +78,9 @@ def _sources_buttons(suppliers: List[dict], page: int = 0) -> List[List[object]]
         icon = ab._source_status_icon(s)
         label = f"{icon} {ab._pretty_source(s.get('channel_username'), s.get('display_name'))}"
         buttons.append([Button.inline(label, data=f"sup:{s['id']}")])
-    buttons.extend(_nav_row("sup", page, page_count, back_data="menu:home"))
+    buttons.extend(_nav_row("sup", page, page_count))
     buttons.append([Button.inline(ab.texts.BTN_ADD_SOURCE, data="supadd")])
+    buttons.extend(_home_button_row())
     return buttons
 
 
@@ -165,17 +166,34 @@ def _destination_markup(text, link_ref=None) -> str:
     return f"[{shown}]({url})" if url else shown
 
 
+def _main_channel_display(destinations: Optional[List[dict]] = None) -> str:
+    """Main channel by name when known, else @handle, else raw ID."""
+    chan = (ab.get_dest_channel() or "").strip()
+    if not chan:
+        return "(None)"
+    if destinations is None:
+        try:
+            destinations = ab.db.list_destinations(active_only=False)
+        except Exception:
+            destinations = []
+    for d in destinations or []:
+        if str(d.get("chat_id") or "") == chan and (d.get("title") or "").strip():
+            return f"{ab._esc_md(d['title'].strip())} (`{chan}`)"
+    if chan.startswith("@"):
+        return ab._esc_md(chan)
+    return f"`{chan}`"
+
+
 def _destinations_menu_text(destinations: List[dict], page: int = 0) -> str:
     if not destinations:
         return ab.texts.DESTS_EMPTY
     _, _, page_count, _, _ = _page_window(len(destinations), page, page_size=ab._DEST_PAGE_SIZE)
     footer = _page_footer(page, page_count)
     active_count = sum(1 for d in destinations if d.get("active"))
-    chan = ab.get_dest_channel() or "(None)"
     msg = (
-        f"📫 **Destinations Overview**\n"
+        f"📥 **Destinations**\n"
         f"• Configured: **{len(destinations)}** ({active_count} active)\n"
-        f"• Main Channel: `{chan}`\n"
+        f"• Main Channel: {_main_channel_display(destinations)}\n"
     )
     if footer:
         msg += f"• {footer}\n"
@@ -194,15 +212,9 @@ def _destinations_buttons(destinations: List[dict], page: int = 0) -> List[List[
         # screen (_edit_destination_menu), not here, so this list keeps one
         # predictable tap target per destination.
         buttons.append([Button.inline(label, data=f"dest:{d['id']}")])
-    buttons.extend(_nav_row("dest", page, page_count, back_data="menu:home"))
-    buttons.append([
-        Button.inline(ab.texts.BTN_ADD_DEST, data="destadd"),
-        Button.inline(ab.texts.BTN_MAIN_CHANNEL, data="mainchan:view"),
-    ])
-    buttons.append([
-        Button.inline("📊 Health", data="desthealth:view"),
-        Button.inline("👥 Forwarders", data="forwarders:view"),
-    ])
+    buttons.extend(_nav_row("dest", page, page_count))
+    buttons.append([Button.inline(ab.texts.BTN_ADD_DEST, data="destadd")])
+    buttons.extend(_home_button_row())
     return buttons
 
 
@@ -260,7 +272,7 @@ async def _edit_destination_menu(event, d: dict) -> None:
     rows.append([Button.inline(ab.texts.BTN_BACK, data="menu:destinations")])
     header = ab.texts.DEST_HEADER.format(
         icon=icon,
-        name=label,
+        name=ab._esc_md(label),
         state=ab.texts.DEST_STATE_ON if d['active'] else ab.texts.DEST_STATE_OFF,
     )
     if id_line:
@@ -268,7 +280,7 @@ async def _edit_destination_menu(event, d: dict) -> None:
     if inv_link:
         header += f"\nInvite Link: `{inv_link}`"
     elif str(d.get("chat_id") or "").lstrip("-").isdigit():
-        header += "\nInvite Link: _None (Private group)_"
+        header += "\nInvite Link: None (private group)"
     await ab._message_delete_send(
         event,
         ab.texts.DEST_DETAIL_CARD.format(header=header, health=health_lines),
@@ -305,7 +317,7 @@ async def _forwarders_menu_payload() -> Tuple[str, List[List[object]]]:
     active_count = sum(1 for a in accounts if a.get("active"))
 
     header = (
-        f"👥 **Forwarder Accounts Pool** ({active_count} Active)\n"
+        f"👥 **Forwarders** ({active_count} active)\n"
         f"{ab.texts.LINE}\n"
         f"Posts are forwarded to groups with cascading failover:\n"
         f"• **1st account** forwards\n"
@@ -339,21 +351,22 @@ async def _forwarders_menu_payload() -> Tuple[str, List[List[object]]]:
             if not acct.get("active"):
                 status_icon = "⏸️ Paused"
 
-            body_lines.append(f"**{idx}.** {display}{username_part}\n    └ Status: {status_icon}")
+            body_lines.append(f"**{idx}.** {ab._esc_md(display)}{ab._esc_md(username_part)}\n    └ Status: {status_icon}")
 
     full_text = header + "\n\n".join(body_lines) + f"\n\n{ab.texts.LINE}"
 
     buttons: List[List[object]] = [
         [
             Button.inline("Add Forwarder", data="fwdadd:start"),
-            Button.inline("Auto-Join Groups", data="fwdjoin:all"),
+            Button.inline("Auto-Join Groups", data="fwdjoin:confirm"),
         ]
     ]
 
     if accounts:
         del_row: List[object] = []
         for idx, a in enumerate(accounts, start=1):
-            lbl = "Remove" if len(accounts) == 1 else f"Remove #{idx}"
+            name = str(a.get("display_name") or a.get("username") or a.get("session_name") or idx)
+            lbl = f"Remove {name}"[:32]
             del_row.append(Button.inline(lbl, data=f"fwddel:{a['id']}"))
             if len(del_row) == 2:
                 buttons.append(del_row)
@@ -361,10 +374,7 @@ async def _forwarders_menu_payload() -> Tuple[str, List[List[object]]]:
         if del_row:
             buttons.append(del_row)
 
-    buttons.append([
-        Button.inline("Destinations", data="menu:destinations"),
-        Button.inline(ab.texts.BTN_HOME, data="menu:home"),
-    ])
+    buttons.extend(_home_button_row())
 
     return full_text, buttons
 
@@ -626,35 +636,60 @@ def _home_button_row() -> List[List[object]]:
 
 def _home_text() -> str:
     paused = ab.db.is_paused()
-    state_badge = "⏸️ **Paused**" if paused else "🟢 **Active**"
+    state_badge = "⏸️ **Paused**" if paused else "🟢 **Running**"
     asleep_badge = "💤 Away" if ab.db.is_buyer_asleep() else "☀️ Online"
     try:
         stats = ab.db.get_today_stats()
         pub = stats.get("published", 0)
         pend = stats.get("pending", 0)
         skip = stats.get("total_skipped", 0)
-        kpi = f"\n📊 Today: `{pub}` published · `{pend}` pending · `{skip}` skipped"
+        kpi = f"\n📊 Today: `{pub}` published · `{pend}` pending now · `{skip}` skipped"
     except Exception:
         kpi = ""
-    return f"⚡ **Control Center** — {state_badge} | {asleep_badge}{kpi}"
+    return f"⚡ **Home** — {state_badge} | {asleep_badge}{kpi}"
 
 
 def _home_inline_keyboard() -> List[List[object]]:
-    """Inline navigation for the Home landing message."""
-    pause_label = "Resume" if ab.db.is_paused() else "Pause"
+    """The one canonical navigation: inline buttons on the Home message."""
+    pause_label = ab.texts.BTN_RESUME if ab.db.is_paused() else ab.texts.BTN_PAUSE
+    sleep_label = ab.texts.BTN_AWAKE if ab.db.is_buyer_asleep() else ab.texts.BTN_ASLEEP
+    try:
+        pend = ab.db.count_pending_listings()
+    except Exception:
+        pend = 0
+    pending_label = f"⏳ Pending ({pend})" if pend else "⏳ Pending"
     return [
-        [
-            Button.inline("Pending", data="home:pending"),
-            Button.inline("Sources", data="menu:sources"),
-        ],
-        [
-            Button.inline("Published", data="home:published"),
-            Button.inline("Destinations", data="menu:destinations"),
-        ],
-        [
-            Button.inline("Skipped", data="home:skipped"),
-            Button.inline(pause_label, data="home:toggle"),
-        ],
+        [Button.inline(pending_label, data="home:pending"),
+         Button.inline("✅ Published", data="home:published")],
+        [Button.inline("📋 Sources", data="menu:sources"),
+         Button.inline(ab.DESTINATIONS_BTN, data="menu:destinations")],
+        [Button.inline("🚫 Skipped", data="home:skipped"),
+         Button.inline("📊 Status", data="menu:status")],
+        [Button.inline(pause_label, data="home:toggle"),
+         Button.inline(sleep_label, data="home:sleep")],
+        [Button.inline("👥 Forwarders", data="forwarders:view"),
+         Button.inline("⚙️ Settings", data="menu:settings")],
+    ]
+
+
+def _settings_payload() -> Tuple[str, List[List[object]]]:
+    text = (
+        "⚙️ **Settings**\n\n"
+        f"• Main Channel: {_main_channel_display()}\n"
+        "• Headers: custom-emoji pool for post headers"
+    )
+    buttons = [
+        [Button.inline(ab.texts.BTN_MAIN_CHANNEL, data="mainchan:view")],
+        [Button.inline("🅰 Headers", data="menu:headers")],
+        [Button.inline(ab.texts.BTN_HOME, data="menu:home")],
+    ]
+    return text, buttons
+
+
+def _status_buttons() -> List[List[object]]:
+    return [
+        [Button.inline("📊 Destination Health", data="desthealth:view")],
+        [Button.inline(ab.texts.BTN_HOME, data="menu:home")],
     ]
 
 
@@ -666,7 +701,11 @@ def _status_report_text() -> str:
     stats = ab.db.get_today_stats()
 
     supplier_lines = []
+    zero_sources = 0
     for s in stats["supplier_breakdown"]:
+        if not (s['processed'] or s['published'] or s['skipped']):
+            zero_sources += 1
+            continue
         handle = ab._esc_md(ab._pretty_source(s.get("channel_username"), s.get("supplier_display_name")))
         supplier_lines.append(
             ab.texts.STATUS_SUPPLIER_LINE.format(
@@ -676,17 +715,19 @@ def _status_report_text() -> str:
                 skipped=s['skipped'],
             )
         )
+    if zero_sources:
+        supplier_lines.append(f"• ({zero_sources} source(s) with no activity today)")
     if not supplier_lines:
         supplier_lines = [ab.texts.STATUS_NONE]
-    supplier_text = "\n\n".join(supplier_lines)
+    supplier_text = "\n".join(supplier_lines)
 
-    reason_lines = [ab.texts.STATUS_REASON_LINE.format(reason=r, count=c) for r, c in stats["skip_reasons"].items()]
+    reason_lines = [ab.texts.STATUS_REASON_LINE.format(reason=str(r).replace("_", " "), count=c) for r, c in stats["skip_reasons"].items()]
     if not reason_lines:
         reason_lines = [ab.texts.STATUS_NONE]
-    reason_text = "\n\n".join(reason_lines)
+    reason_text = "\n".join(reason_lines)
 
     curr_dest = ab.get_dest_channel()
-    main_channel_info = f"• Main Channel: `{curr_dest}`\n" if curr_dest else ""
+    main_channel_info = f"• Main Channel: {_main_channel_display()}\n" if curr_dest else ""
 
     msg = (
         ab.texts.STATUS_HEADER

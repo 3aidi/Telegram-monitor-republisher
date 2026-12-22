@@ -28,7 +28,24 @@ async def handle(bot, event, data_str):
         destinations = await ab.db.run_async(ab.db.get_destination_health)
         text = ab._destinations_menu_text(destinations)
         await ab._message_delete_send(
-            event, text, buttons=ab._destinations_buttons(destinations), parse_mode=None
+            event, text, buttons=ab._destinations_buttons(destinations), parse_mode="markdown"
+        )
+        return True
+
+    if data_str == "menu:settings":
+        text, buttons = ab._settings_payload()
+        await ab._message_delete_send(event, text, buttons=buttons, parse_mode="markdown")
+        return True
+
+    if data_str == "menu:status":
+        await ab._message_delete_send(
+            event, ab._status_report_text(), buttons=ab._status_buttons(), parse_mode="markdown"
+        )
+        return True
+
+    if data_str == "menu:help":
+        await ab._message_delete_send(
+            event, ab._help_text(), buttons=ab._home_button_row(), parse_mode="markdown"
         )
         return True
 
@@ -36,7 +53,7 @@ async def handle(bot, event, data_str):
     # "headeradd" is the ➕ row inside the /headers list. "home:headers" has
     # no button any more, but old messages still carry it and it costs
     # nothing to keep honouring them.
-    if data_str in ("home:headers", "headeradd"):
+    if data_str in ("home:headers", "menu:headers", "headeradd"):
         await event.answer(f"🅰 {ab.HEADERS_BTN}")
         headers = ab.db.list_headers()
         if data_str == "headeradd":
@@ -44,6 +61,7 @@ async def handle(bot, event, data_str):
             await ab._message_delete_send(
                 event,
                 ab.texts.HEADER_ADD_PROMPT.format(n=ab.HEADER_EMOJI_COUNT),
+                buttons=[[Button.inline(ab.texts.BTN_CANCEL, data="wiz:cancel")]],
                 parse_mode="markdown",
             )
             return True
@@ -57,6 +75,27 @@ async def handle(bot, event, data_str):
         return True
 
     m = re.match(r"^delheader:(\d+)$", data_str)
+    if m:
+        header_id = int(m.group(1))
+        header = ab.db.get_header(header_id)
+        if header is None:
+            await event.answer(ab.texts.HEADER_GONE, alert=True)
+            return True
+        headers = ab.db.list_headers()
+        pos = next((i for i, h in enumerate(headers, 1) if h["id"] == header_id), "?")
+        glyphs = "".join(str(e.get("alt") or "") for e in (header.get("emoji") or [])) or str(header.get("text") or "?")
+        await ab._message_delete_send(
+            event,
+            f"🗑 **Delete header #{pos}?**\n\n{glyphs}\n\nPosts will stop drawing this header. Undo is offered after deletion.",
+            buttons=[
+                [Button.inline("🗑 Yes, delete", data=f"delheader_yes:{header_id}")],
+                [Button.inline(ab.texts.BTN_CANCEL, data="menu:headers")],
+            ],
+            parse_mode="markdown",
+        )
+        return True
+
+    m = re.match(r"^delheader_yes:(\d+)$", data_str)
     if m:
         header_id = int(m.group(1))
         header = ab.db.get_header(header_id)
@@ -127,6 +166,14 @@ async def handle(bot, event, data_str):
             )
             await ab._message_delete_send(event, ab._home_text(), buttons=ab._home_inline_keyboard())
             return True
+        if home_action == "sleep":
+            asleep = ab.db.is_buyer_asleep()
+            await ab.db.run_async(ab.db.set_buyer_asleep, not asleep)
+            await event.answer(
+                ab.texts.ASLEEP_ANSWER_ON if not asleep else ab.texts.ASLEEP_ANSWER_OFF
+            )
+            await ab._message_delete_send(event, ab._home_text(), buttons=ab._home_inline_keyboard())
+            return True
         if home_action == "skipped":
             skips = ab.db.get_skipped_listings(limit=ab._PAGE_SIZE, offset=0)
             if not skips:
@@ -186,10 +233,16 @@ async def handle(bot, event, data_str):
         if edit_cancelled:
             ab._drafts.pop(wiz["listing_id"], None)
         await event.answer(ab.texts.CANCELLED)
+        # Replace the prompt in place so its buttons don't stay live-looking.
         try:
-            await event.delete()
+            await event.edit(
+                ab.texts.CANCELLED, buttons=ab._home_button_row(), parse_mode="markdown"
+            )
         except Exception:
-            pass
+            try:
+                await event.delete()
+            except Exception:
+                pass
         if edit_cancelled:
             try:
                 await event.client.send_message(

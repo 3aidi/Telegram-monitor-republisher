@@ -100,21 +100,19 @@ def _headers_menu_payload(headers: List[dict], prefix_note: str = "") -> Tuple[s
         return text, []
 
     s = "s" if len(headers) != 1 else ""
-    header_title = f"**Custom Headers** ({len(headers)} header{s} saved)\n{ab.texts.LINE}\n"
-    if prefix_note:
-        full_prefix = f"{prefix_note}\n\n{header_title}"
-    else:
-        full_prefix = header_title
+    # Display numbers are positions (1..N), never raw DB ids, so deletions
+    # never leave gaps like "#8 missing".
+    header_title = f"🅰 Headers ({len(headers)} header{s} saved)\n{ab.texts.LINE}\n"
+    full_prefix = f"{prefix_note}\n\n{header_title}" if prefix_note else header_title
 
     parts = [full_prefix]
     entities: list = []
     cursor = _utf16_len(full_prefix)
 
-    for h in headers:
-        row_prefix = f"#{h['id']} · "
+    for pos, h in enumerate(headers, start=1):
+        row_prefix = f"#{pos} · "
         parts.append(row_prefix)
         cursor += _utf16_len(row_prefix)
-
         emojis = h.get("emoji") or []
         if emojis and isinstance(emojis, list):
             for e in emojis:
@@ -128,48 +126,46 @@ def _headers_menu_payload(headers: List[dict], prefix_note: str = "") -> Tuple[s
             glyph = str(h.get("text") or "?")
             parts.append(glyph)
             cursor += _utf16_len(glyph)
-
         parts.append("\n")
         cursor += _utf16_len("\n")
 
-    footer = f"{ab.texts.LINE}\nTap a number to delete:"
+    footer = f"{ab.texts.LINE}\nTap a number to preview before deleting:"
     parts.append(footer)
     return "".join(parts), entities
 
 
 def _headers_buttons(headers: List[dict], undo_header_id: Optional[int] = None) -> List[List[object]]:
-    """Compact grid of header delete buttons, prominent Add button, and Home row."""
+    """Add button, position-numbered header buttons, back to Settings/Home."""
     buttons: List[List[object]] = [
-        [Button.inline("Add Header", data="headeradd")]
+        [Button.inline("➕ Add Header", data="headeradd")]
     ]
     if undo_header_id:
-        buttons.append([
-            Button.inline(f"Undo #{undo_header_id}", data=f"undoheader:{undo_header_id}")
-        ])
-
+        buttons.append([Button.inline("↩ Undo delete", data=f"undoheader:{undo_header_id}")])
     if headers:
         row: List[object] = []
-        for h in headers:
-            row.append(
-                Button.inline(f"#{h['id']}", data=f"delheader:{h['id']}")
-            )
+        for pos, h in enumerate(headers, start=1):
+            row.append(Button.inline(f"#{pos}", data=f"delheader:{h['id']}"))
             if len(row) == 4:
                 buttons.append(row)
                 row = []
         if row:
             buttons.append(row)
-
-    buttons.extend(ab._home_button_row())
+    buttons.append([
+        Button.inline(ab.texts.BTN_BACK, data="menu:settings"),
+        Button.inline(ab.texts.BTN_HOME, data="menu:home"),
+    ])
     return buttons
 
 
 def _home_keyboard() -> List[List[object]]:
-    pause_label = ab.texts.BTN_RESUME if ab.db.is_paused() else ab.texts.BTN_PAUSE
-    return [
-        [Button.text("⏳ Pending", resize=True), Button.text("📋 Sources", resize=True)],
-        [Button.text("✅ Published", resize=True), Button.text(ab.DESTINATIONS_BTN, resize=True)],
-        [Button.text("🚫 Skipped", resize=True), Button.text(pause_label, resize=True)],
-    ]
+    """Persistent reply keyboard, reduced to one Home button.
+
+    Canonical navigation is the inline Home message; the old 6-button reply
+    keyboard duplicated it with different labels. One 🏠 Home button keeps
+    1-tap return from anywhere without a second menu. Old labels still route
+    (handlers unchanged) so cached keyboards keep working.
+    """
+    return [[Button.text("🏠 Home", resize=True)]]
 
 
 def _tgram_chat_link(chat_ref: Optional[str], message_id: Optional[int]) -> Optional[str]:
@@ -273,9 +269,6 @@ def _listing_action_buttons(listing: dict) -> List[List[object]]:
                 Button.inline(ab.texts.BTN_EDIT, data=f"edit:{listing_id}"),
                 Button.inline(ab.texts.BTN_APPROVE, data=f"approve:{listing_id}"),
                 Button.inline(ab.texts.BTN_SKIP, data=f"skip:{listing_id}"),
-            ],
-            [
-                Button.inline(ab.texts.BTN_SKIP_ALL, data="skip_all_pending"),
             ],
         ]
     else:

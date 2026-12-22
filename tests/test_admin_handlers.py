@@ -927,14 +927,17 @@ class TestPhase5Handlers(unittest.TestCase):
         async def _run():
             keep = db.add_header([{"alt": a, "doc_id": 10 + i} for i, a in enumerate("WTB")])
             doomed = db.add_header([{"alt": a, "doc_id": 20 + i} for i, a in enumerate("XYZ")])
-            ev = await _dispatch_callback(self.bot, f"delheader:{doomed}", self.ADMIN)
+            # First tap only asks, with a preview; nothing is deleted yet.
+            await _dispatch_callback(self.bot, f"delheader:{doomed}", self.ADMIN)
+            self.assertIsNotNone(db.get_header(doomed))
+            ev = await _dispatch_callback(self.bot, f"delheader_yes:{doomed}", self.ADMIN)
             self.assertIsNone(db.get_header(doomed))
             self.assertIsNotNone(db.get_header(keep))
             self.assertEqual([h["id"] for h in db.list_headers()], [keep])
-            self.assertTrue(any("Deleted" in a for a in ev.answers), ev.answers)
+            self.assertTrue(any("deleted" in a for a in ev.answers), ev.answers)
             # The redrawn menu is sent to the chat (the callback edits in place
             # in the real bot, so the assertion is on what reached the chat).
-            card = next(m for m in self.bot.sent if "Deleted" in m["text"])
+            card = next(m for m in self.bot.sent if "Deleted header" in m["text"])
             self.assertIn(f"delheader:{keep}".encode(), [b.data for row in card["buttons"] for b in row])
             self.assertNotIn(f"delheader:{doomed}".encode(),
                              [b.data for row in card["buttons"] for b in row])
@@ -974,7 +977,7 @@ class TestPhase5Handlers(unittest.TestCase):
         # …and it must not be advertised in the bot command menu either.
         menu = [c for c, _ in admin_bot.BOT_MENU]
         self.assertNotIn("addheader", menu)
-        self.assertIn("headers", menu)
+        self.assertNotIn("headers", menu)
         # Every menu entry must still have a live handler behind it, so removing
         # a command can never leave a dead row in Telegram's menu.
         for cmd in menu:
@@ -1077,7 +1080,10 @@ class TestPhase5Handlers(unittest.TestCase):
             lid = self._add_listing(status="skipped_duplicate", supplier_id=sid)
             skip_id = db.log_skip(sid, self._src_id(), "duplicate", "noise")
 
+            # First tap warns (reason/age) and does not resurrect anything.
             await _dispatch_callback(self.bot, f"reskip:{skip_id}", self.ADMIN)
+            self.assertEqual(db.get_listing_by_id(lid)["status"], "skipped_duplicate")
+            await _dispatch_callback(self.bot, f"reskip_yes:{skip_id}", self.ADMIN)
 
             self.assertEqual(db.get_listing_by_id(lid)["status"], "pending_approval")
             self.assertTrue(f"approve:{lid}" in _all_button_datas(self.bot),
