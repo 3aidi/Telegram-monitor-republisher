@@ -18,7 +18,7 @@ from tests.test_multi_account import TestJoinedDestinationGroupMultiAccount  # n
 from tests.test_login_redaction import TestLoginSecretRedaction  # noqa: F401
 from tests.test_single_instance import TestSingleInstanceGuard  # noqa: F401
 from tests.test_ecosystem import TestEcosystemQuickWins  # noqa: F401
-from tests.test_admin_ux import TestAdminUxReorg  # noqa: F401
+from tests.test_admin_ux import TestAdminUxReorg, TestUiRedesign  # noqa: F401
 
 if __name__ == "__main__":
     import unittest
