@@ -196,7 +196,7 @@ def _headers_delete_picker_payload(
 
 
 def _home_keyboard() -> List[List[object]]:
-    """Persistent reply keyboard: Home | Pending | Published.
+    """Persistent reply keyboard, one column: Pending / Published / Home.
 
     The three daily taps, 1-tap from anywhere; everything else stays on the
     inline Home message. Pending carries the live queue count when non-zero
@@ -209,11 +209,11 @@ def _home_keyboard() -> List[List[object]]:
     except Exception:
         pend = 0
     pending_label = f"⏳ Pending ({pend})" if pend else "⏳ Pending"
-    return [[
-        Button.text("🏠 Home", resize=True),
-        Button.text(pending_label, resize=True),
-        Button.text("✅ Published", resize=True),
-    ]]
+    return [
+        [Button.text(pending_label, resize=True)],
+        [Button.text("✅ Published", resize=True)],
+        [Button.text("🏠 Home", resize=True)],
+    ]
 
 
 def _tgram_chat_link(chat_ref: Optional[str], message_id: Optional[int]) -> Optional[str]:

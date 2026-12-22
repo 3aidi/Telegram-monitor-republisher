@@ -71,13 +71,14 @@ class TestAdminUxReorg(unittest.TestCase):
 
     def test_reply_keyboard_home_pending_published(self):
         rows = self.ab._home_keyboard()
-        self.assertEqual(len(rows), 1)
-        labels = [b.button.text for b in rows[0]]
-        self.assertEqual(labels, ["🏠 Home", "⏳ Pending", "✅ Published"])
+        self.assertEqual([len(r) for r in rows], [1, 1, 1])  # one column
+        labels = [b.button.text for row in rows for b in row]
+        self.assertEqual(labels, ["⏳ Pending", "✅ Published", "🏠 Home"])
         db.insert_listing(self.sid, 9, None, None, "pending_approval",
                           "r", "c", db_path=UX_DB)
-        labels = [b.button.text for b in self.ab._home_keyboard()[0]]
-        self.assertEqual(labels[1], "⏳ Pending (1)")
+        labels = [b.button.text for row in self.ab._home_keyboard()
+                  for b in row]
+        self.assertEqual(labels[0], "⏳ Pending (1)")
 
     def test_reply_keyboard_taps_route(self):
         db.insert_listing(self.sid, 9, None, None, "pending_approval",
