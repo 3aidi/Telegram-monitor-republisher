@@ -74,6 +74,20 @@ async def handle(bot, event, data_str):
         )
         return True
 
+    # Delete picker, mirroring the Forwarders remove picker: "headerremove"
+    # opens it, "headerremove:page:<n>" paginates. #n rows reuse the
+    # existing delheader: preview/confirm unchanged; Back returns to list.
+    picker_match = re.match(r"^headerremove(?::page:(\d+))?$", data_str)
+    if picker_match:
+        page = int(picker_match.group(1) or 0)
+        text, entities, buttons = ab._headers_delete_picker_payload(
+            ab.db.list_headers(), page
+        )
+        await ab._message_delete_send(
+            event, text, buttons=buttons, formatting_entities=entities
+        )
+        return True
+
     m = re.match(r"^delheader:(\d+)$", data_str)
     if m:
         header_id = int(m.group(1))

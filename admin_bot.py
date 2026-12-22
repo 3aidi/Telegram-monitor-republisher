@@ -387,6 +387,7 @@ _LAZY_REEXPORTS = {
     "_non_emoji_residue": ("admin.ui", "_non_emoji_residue"),
     "_headers_menu_payload": ("admin.ui", "_headers_menu_payload"),
     "_headers_buttons": ("admin.ui", "_headers_buttons"),
+    "_headers_delete_picker_payload": ("admin.ui", "_headers_delete_picker_payload"),
     "_home_keyboard": ("admin.ui", "_home_keyboard"),
     "_source_url": ("admin.ui", "_source_url"),
     "_destination_url": ("admin.ui", "_destination_url"),
