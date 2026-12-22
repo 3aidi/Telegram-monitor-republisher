@@ -30,7 +30,7 @@ from telethon.tl.functions.messages import (
     ImportChatInviteRequest,
 )
 
-import db
+import storage.db as db
 from core.config import secure_file_permissions
 
 logger = logging.getLogger("forwarders_manager")

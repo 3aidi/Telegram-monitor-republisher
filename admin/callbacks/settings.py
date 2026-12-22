@@ -1,0 +1,217 @@
+"""Navigation and settings callbacks."""
+
+import logging
+import re
+
+from telethon import Button
+
+import admin_bot as ab
+
+logger = logging.getLogger("admin_bot")
+
+async def handle(bot, event, data_str):
+    # ---- Pure navigation -----------------------------------------------
+    if data_str == "menu:home":
+        await event.answer(ab.texts.BTN_HOME)
+        await ab._message_delete_send(event, ab._home_text(), buttons=ab._home_inline_keyboard())
+        return True
+
+    if data_str == "menu:sources":
+        suppliers = ab.db.list_suppliers(active_only=False)
+        text = ab._sources_menu_text(suppliers)
+        if not suppliers:
+            text += ab.texts.SOURCE_ADD_PROMPT_PLAIN
+        await ab._message_delete_send(event, text, buttons=ab._sources_buttons(suppliers), parse_mode=None)
+        return True
+
+    if data_str == "menu:destinations":
+        destinations = await ab.db.run_async(ab.db.get_destination_health)
+        text = ab._destinations_menu_text(destinations)
+        await ab._message_delete_send(
+            event, text, buttons=ab._destinations_buttons(destinations), parse_mode=None
+        )
+        return True
+
+    # ---- Custom-emoji headers -------------------------------------------
+    # "headeradd" is the ➕ row inside the /headers list. "home:headers" has
+    # no button any more, but old messages still carry it and it costs
+    # nothing to keep honouring them.
+    if data_str in ("home:headers", "headeradd"):
+        await event.answer(f"🅰 {ab.HEADERS_BTN}")
+        headers = ab.db.list_headers()
+        if data_str == "headeradd":
+            ab._wizard_state[ab.ADMIN_USER_ID] = {"step": "addheader"}
+            await ab._message_delete_send(
+                event,
+                ab.texts.HEADER_ADD_PROMPT.format(n=ab.HEADER_EMOJI_COUNT),
+                parse_mode="markdown",
+            )
+            return True
+        text, entities = ab._headers_menu_payload(headers)
+        await ab._message_delete_send(
+            event,
+            text,
+            buttons=ab._headers_buttons(headers),
+            formatting_entities=entities,
+        )
+        return True
+
+    m = re.match(r"^delheader:(\d+)$", data_str)
+    if m:
+        header_id = int(m.group(1))
+        header = ab.db.get_header(header_id)
+        if header is None:
+            await event.answer(ab.texts.HEADER_GONE, alert=True)
+            deleted_note = ""
+        else:
+            ab._last_deleted_header = {
+                "id": header["id"],
+                "emoji": header.get("emoji") or [],
+                "text": header.get("text") or "",
+            }
+            await ab.db.run_async(ab.db.delete_header, header_id)
+            logger.info("Deleted header #%s", header_id)
+            await event.answer(ab.texts.HEADER_DELETED_ANSWER.format(id=header_id))
+            await ab.db.run_async(
+                ab.db.record_audit,
+                "header_deleted",
+                None,
+                actor_id=event.sender_id,
+                detail=f"header #{header_id}",
+            )
+            deleted_note = ab.texts.HEADER_DELETED.format(id=header_id).strip()
+
+        headers = ab.db.list_headers()
+        text, entities = ab._headers_menu_payload(headers, prefix_note=deleted_note)
+        buttons = ab._headers_buttons(headers, undo_header_id=header_id if header else None)
+        await ab._message_delete_send(
+            event,
+            text,
+            buttons=buttons,
+            formatting_entities=entities,
+        )
+        return True
+
+    undo_m = re.match(r"^undoheader:(\d+)$", data_str)
+    if undo_m:
+        hid = int(undo_m.group(1))
+        if ab._last_deleted_header and ab._last_deleted_header.get("id") == hid and ab._last_deleted_header.get("emoji"):
+            try:
+                new_id = await ab.db.run_async(ab.db.add_header, ab._last_deleted_header["emoji"])
+                ab._last_deleted_header = None
+                await event.answer(f"Restored as header #{new_id}! ✅")
+            except Exception:
+                await event.answer("Could not restore header", alert=True)
+        else:
+            await event.answer("No header to undo", alert=True)
+        headers = ab.db.list_headers()
+        text, entities = ab._headers_menu_payload(headers)
+        await ab._message_delete_send(
+            event,
+            text,
+            buttons=ab._headers_buttons(headers),
+            formatting_entities=entities,
+        )
+        return True
+
+    if data_str.startswith("home:"):
+        home_action = data_str.split(":", 1)[1]
+        if home_action == "status":
+            await ab._message_delete_send(event, ab._status_report_text(), buttons=ab._home_button_row())
+            return True
+        if home_action == "pending":
+            await ab._send_pending_page(event, bot, 0)
+            return True
+        if home_action == "help":
+            await ab._message_delete_send(event, ab._help_text(), buttons=ab._home_button_row())
+            return True
+        if home_action == "toggle":
+            paused = ab.db.is_paused()
+            await ab.db.run_async(ab.db.set_paused, not paused)
+            await event.answer(
+                ab.texts.PAUSE_ANSWER_ON if not paused else ab.texts.PAUSE_ANSWER_OFF
+            )
+            await ab._message_delete_send(event, ab._home_text(), buttons=ab._home_inline_keyboard())
+            return True
+        if home_action == "asleep":
+            asleep = ab.db.is_buyer_asleep()
+            await ab.db.run_async(ab.db.set_buyer_asleep, not asleep)
+            await event.answer(
+                ab.texts.ASLEEP_ANSWER_ON if not asleep else ab.texts.ASLEEP_ANSWER_OFF
+            )
+            await ab._message_delete_send(event, ab._home_text(), buttons=ab._home_inline_keyboard())
+            return True
+        if home_action == "skipped":
+            skips = ab.db.get_skipped_listings(limit=ab._PAGE_SIZE, offset=0)
+            if not skips:
+                await ab._message_delete_send(
+                    event,
+                    ab.texts.SKIPPED_EMPTY,
+                    buttons=ab._home_button_row(),
+                )
+                return True
+            text, buttons = ab._skipped_digest(skips, 0, ab.db.count_skipped_listings())
+            await ab._message_delete_send(event, text, buttons=buttons, parse_mode="markdown")
+            return True
+        if home_action == "published":
+            rows = ab.db.get_published_listings(limit=ab._PAGE_SIZE, offset=0)
+            if not rows:
+                await ab._message_delete_send(
+                    event,
+                    ab.texts.PUBLISHED_EMPTY,
+                    buttons=ab._home_button_row(),
+                )
+                return True
+            text, buttons = ab._published_digest(rows, 0, ab.db.count_published_listings())
+            await ab._message_delete_send(event, text, buttons=buttons, parse_mode="markdown")
+            return True
+        return True
+
+    if data_str == "published:search":
+        ab._wizard_state[ab.ADMIN_USER_ID] = {"step": "post_search"}
+        try:
+            sent = await event.client.send_message(
+                ab.ADMIN_USER_ID,
+                ab.texts.SEARCH_PROMPT,
+                buttons=[Button.inline(ab.texts.BTN_CANCEL, data="wiz:cancel")],
+                parse_mode="markdown",
+            )
+            prompt_id = getattr(sent, "id", None)
+            if prompt_id:
+                state = dict(ab._wizard_state.get(ab.ADMIN_USER_ID) or {})
+                state["prompt_message_id"] = prompt_id
+                ab._wizard_state[ab.ADMIN_USER_ID] = state
+        except Exception:
+            logger.exception("Failed to send post search prompt")
+        try:
+            await event.delete()
+        except Exception:
+            pass
+        return True
+
+    if data_str == "wiz:cancel":
+        import services.forwarders_manager as fwd_mgr
+        fwd_mgr.clear_in_flight_login(ab.ADMIN_USER_ID)
+        # Dropping the wizard must ALSO drop any half-typed edit draft:
+        # otherwise the stale text silently resurrects on a later Approve
+        # of the same listing (wizard-draft leak).
+        wiz = ab._wizard_state.pop(ab.ADMIN_USER_ID, None)
+        edit_cancelled = bool(wiz and wiz.get("step") == "edit" and wiz.get("listing_id"))
+        if edit_cancelled:
+            ab._drafts.pop(wiz["listing_id"], None)
+        await event.answer(ab.texts.CANCELLED)
+        try:
+            await event.delete()
+        except Exception:
+            pass
+        if edit_cancelled:
+            try:
+                await event.client.send_message(
+                    ab.ADMIN_USER_ID,
+                    ab.texts.EDIT_CANCELLED,
+                    parse_mode="markdown",
+                )
+            except Exception:
+                pass
+        return True
+    return False

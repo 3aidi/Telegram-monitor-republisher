@@ -26,7 +26,7 @@ from telethon.errors import (
 )
 import qrcode
 
-import db
+import storage.db as db
 from core.config import enforce_process_umask, secure_file_permissions
 from services.forwarders_manager import next_forward_session_name, normalize_phone_number
 

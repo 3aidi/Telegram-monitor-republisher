@@ -9,13 +9,13 @@ admin-triggered publish is throttled against a worker publish (CONC-1/CONC-3).
 
 import asyncio
 import logging
-import os
 import time
 from typing import Optional
 
 from telethon.errors import FloodWaitError
+from core.config import get_float_env
 
-PUBLISH_INTERVAL = float(os.environ.get("PUBLISH_INTERVAL", "0.5") or 0.5)
+PUBLISH_INTERVAL = get_float_env("PUBLISH_INTERVAL", 0.5)
 
 logger = logging.getLogger("publish_guard")
 

@@ -1,0 +1,379 @@
+"""Destinations callbacks."""
+
+import logging
+import os
+import re
+
+from telethon import Button
+
+import admin_bot as ab
+
+logger = logging.getLogger("admin_bot")
+
+async def handle(bot, event, data_str):
+    # ---- Destinations submenu ------------------------------------------
+    dest_match = re.match(r"^dest:(\d+)$", data_str)
+    if dest_match:
+        did = int(dest_match.group(1))
+        d = ab.db.get_destination_by_id(did, with_health=True)
+        if not d:
+            await event.answer(ab.texts.DEST_NOT_FOUND, alert=True)
+            return True
+        await ab._edit_destination_menu(event, d)
+        return True
+
+    desttoggle_match = re.match(r"^desttoggle:(\d+)$", data_str)
+    if desttoggle_match:
+        did = int(desttoggle_match.group(1))
+        d = ab.db.get_destination_by_id(did)
+        if not d:
+            await event.answer(ab.texts.DEST_NOT_FOUND, alert=True)
+            return True
+        await ab.db.run_async(ab.db.set_destination_active, did, not d["active"])
+        await ab.db.run_async(
+            ab.db.record_audit,
+            "destination_toggle",
+            None,
+            actor_id=ab.ADMIN_USER_ID,
+            detail=str(did),
+        )
+        refreshed = ab.db.get_destination_by_id(did, with_health=True)
+        if refreshed:
+            await ab._edit_destination_menu(event, refreshed)
+        return True
+
+    destlink_match = re.match(r"^destlink:(\d+)$", data_str)
+    if destlink_match:
+        did = int(destlink_match.group(1))
+        d = ab.db.get_destination_by_id(did)
+        if not d:
+            await event.answer(ab.texts.DEST_NOT_FOUND, alert=True)
+            return True
+        label = ab._destination_label(d)
+        ab._wizard_state[ab.ADMIN_USER_ID] = {
+            "step": "dest_set_link",
+            "dest_id": did,
+            "dest_name": label,
+        }
+        prompt_text = (
+            f"🔗 **Set Invite Link for {label}**\n\n"
+            f"Send the Telegram invite link for this group:\n"
+            f"Example: `https://t.me/+AbCdEf123` or `https://t.me/joinchat/...`\n\n"
+            f"_💡 Connected forwarders (like @accept_Escrow) will automatically use this link to join._"
+        )
+        buttons = [[Button.inline(ab.texts.BTN_CANCEL_X, data="wiz:cancel")]]
+        await ab._message_delete_send(event, prompt_text, buttons=buttons, parse_mode="markdown")
+        return True
+
+    destjoin_match = re.match(r"^destjoin:(\d+)$", data_str)
+    if destjoin_match:
+        did = int(destjoin_match.group(1))
+        d = ab.db.get_destination_by_id(did)
+        if not d:
+            await event.answer(ab.texts.DEST_NOT_FOUND, alert=True)
+            return True
+        label = ab._destination_label(d)
+        if not ab.forward_clients_ref:
+            await event.answer("No forwarder accounts connected.", alert=True)
+            return True
+        await event.answer("🔄 Syncing forwarders for this group...", alert=True)
+        import services.forwarders_manager as fwd_mgr
+        sync_results = []
+        for fc in ab.forward_clients_ref:
+            if fc and hasattr(fc, "is_connected") and fc.is_connected():
+                res = await fwd_mgr.auto_join_destinations_for_client(
+                    fc,
+                    user_client=ab.user_client_ref,
+                    destinations=[d],
+                )
+                me = await fc.get_me()
+                acct = f"@{me.username}" if getattr(me, "username", None) else (getattr(me, "phone", "") or "forwarder")
+                if res["joined"] > 0:
+                    sync_results.append(f"• **{acct}**: 🟢 Joined successfully")
+                elif res["already_member"] > 0:
+                    sync_results.append(f"• **{acct}**: ℹ️ Already a member")
+                else:
+                    sync_results.append(f"• **{acct}**: 🔴 Failed / Private (needs invite link)")
+        summary = f"📋 **Sync Result for {label}:**\n\n" + "\n".join(sync_results)
+        await event.client.send_message(ab.ADMIN_USER_ID, summary, parse_mode="markdown")
+        return True
+
+    destdel_match = re.match(r"^destdel:(\d+)$", data_str)
+    if destdel_match:
+        did = int(destdel_match.group(1))
+        d = ab.db.get_destination_by_id(did)
+        if not d:
+            await event.answer(ab.texts.DEST_NOT_FOUND, alert=True)
+            return True
+        await ab._message_delete_send(
+            event,
+            ab.texts.DEST_DELETE_ASK.format(name=ab._destination_markup(ab._destination_label(d), d.get('chat_id'))),
+            buttons=[
+                [Button.inline(ab.texts.BTN_DELETE_YES, data=f"destdelyes:{did}")],
+                [Button.inline(ab.texts.BTN_CANCEL_X, data="wiz:cancel")],
+            ],
+        )
+        return True
+
+    destdelyes_match = re.match(r"^destdelyes:(\d+)$", data_str)
+    if destdelyes_match:
+        did = int(destdelyes_match.group(1))
+        d = ab.db.get_destination_by_id(did)
+        if not d:
+            await event.answer(ab.texts.DEST_NOT_FOUND, alert=True)
+            return True
+        chat_ref = d.get("chat_id")
+        for cl in [ab.forward_client_ref, ab.user_client_ref]:
+            if cl and hasattr(cl, "is_connected") and cl.is_connected():
+                await ab.leave_destination_chat(cl, chat_ref)
+        await ab.db.run_async(ab.db.delete_destination, did)
+        await ab.db.run_async(
+            ab.db.record_audit,
+            "destination_deleted",
+            None,
+            actor_id=ab.ADMIN_USER_ID,
+            detail=str(did),
+        )
+        try:
+            await event.delete()
+        except Exception:
+            pass
+        try:
+            await event.client.send_message(
+                ab.ADMIN_USER_ID,
+                ab.texts.DEST_DELETE_PERM.format(name=ab._destination_markup(ab._destination_label(d), d.get('chat_id'))),
+                parse_mode="markdown",
+            )
+        except Exception:
+            pass
+        destinations = await ab.db.run_async(ab.db.get_destination_health)
+        await event.client.send_message(
+            ab.ADMIN_USER_ID,
+            ab._destinations_menu_text(destinations),
+            buttons=ab._destinations_buttons(destinations),
+            parse_mode=None,
+        )
+        return True
+
+    if data_str == "destdel:all_dead":
+        rows = await ab.db.run_async(ab.db.get_destination_health)
+        dead = [r for r in rows if r.get("is_dead")]
+        if not dead:
+            await event.answer("No dead destinations found.", alert=True)
+            return True
+        count = len(dead)
+        text = (
+            f"🗑 <b>Delete {count} Dead Destination(s)?</b>\n\n"
+            f"This will permanently delete all {count} channels/groups that are not delivering (100% fail rate, banned or private).\n\n"
+            f"The forwarding account will also automatically leave these groups so they stop being re-synced."
+        )
+        buttons = [
+            [Button.inline(f"Yes, Delete All Dead ({count})", data="destdel:confirm_dead")],
+            [Button.inline(ab.texts.BTN_CANCEL_X, data="wiz:cancel")],
+        ]
+        await ab._message_delete_send(event, text, buttons=buttons, parse_mode="html")
+        return True
+
+    if data_str == "destdel:confirm_dead":
+        rows = await ab.db.run_async(ab.db.get_destination_health)
+        dead = [r for r in rows if r.get("is_dead")]
+        deleted_count = 0
+        left_count = 0
+        for d in dead:
+            chat_ref = d.get("chat_id")
+            left = False
+            for cl in [ab.forward_client_ref, ab.user_client_ref]:
+                if cl and hasattr(cl, "is_connected") and cl.is_connected():
+                    if await ab.leave_destination_chat(cl, chat_ref):
+                        left = True
+            if left:
+                left_count += 1
+            await ab.db.run_async(ab.db.delete_destination, d["id"])
+            await ab.db.run_async(
+                ab.db.record_audit,
+                "destination_deleted",
+                None,
+                actor_id=ab.ADMIN_USER_ID,
+                detail=f"bulk_dead_delete id={d['id']} chat={chat_ref} left={left}",
+            )
+            deleted_count += 1
+        await event.answer(f"🗑 Deleted {deleted_count} dead destination(s).")
+        left_msg = f"\n🚪 Left {left_count} dead group(s) on the forwarding account." if left_count else ""
+        await ab._message_delete_send(
+            event,
+            f"🗑 <b>Deleted {deleted_count} dead destination(s).</b>{left_msg}",
+            buttons=[
+                [Button.inline("Check Health Again", data="desthealth:view")],
+                [Button.inline("Destinations", data="menu:destinations")],
+            ],
+            parse_mode="html",
+        )
+        return True
+
+    if data_str == "desthealth:view":
+        rows = await ab.db.run_async(ab.db.get_destination_health)
+        text = ab.format_destination_health_report(rows)
+        dead = [r for r in rows if r.get("is_dead")]
+        health_btns = [
+            [Button.inline("📋 View Destinations", data="menu:destinations")],
+            [Button.inline("🔄 Refresh", data="desthealth:view"), Button.inline("👥 Forwarders", data="forwarders:view")],
+            [Button.inline(ab.texts.BTN_HOME, data="menu:home")],
+        ]
+        if not text:
+            total_active = len([r for r in rows if r.get("active")])
+            await ab._message_delete_send(
+                event,
+                f"📊 <b>Destination Health Check</b>\n\n"
+                f"✅ <b>All destinations are healthy!</b>\n"
+                f"• Total configured: {len(rows)}\n"
+                f"• Active: {total_active}\n"
+                f"• Delivering without persistent errors.",
+                buttons=health_btns,
+                parse_mode="html",
+            )
+            return True
+        buttons = []
+        if dead:
+            buttons.append([Button.inline(f"Delete All Dead ({len(dead)})", data="destdel:all_dead")])
+        buttons.extend(health_btns)
+        await ab._message_delete_send(event, text, buttons=buttons, parse_mode="html")
+        return True
+
+    if data_str == "destaddunresolved":
+        state = ab._wizard_state.get(ab.ADMIN_USER_ID) or {}
+        raw = (state.get("raw") or "").strip()
+        ab._wizard_state.pop(ab.ADMIN_USER_ID, None)
+        if not raw:
+            await event.answer(ab.texts.DEST_NOTHING, alert=True)
+            return True
+        try:
+            did = await ab.db.run_async(ab.db.add_destination, raw, raw, True)
+        except ValueError as exc:
+            await ab._message_delete_send(
+                event,
+                ab.texts.DEST_ADD_ERROR.format(error=exc),
+                buttons=ab._home_keyboard(),
+            )
+            return True
+        await ab.db.run_async(
+            ab.db.record_audit,
+            "destination_added",
+            None,
+            actor_id=ab.ADMIN_USER_ID,
+            detail=f"{raw} (unverified) -> {raw}",
+        )
+        await ab._message_delete_send(
+            event,
+            ab.texts.DEST_ADDED_UNVERIFIED.format(name=ab._destination_markup(raw)),
+            buttons=ab._home_keyboard(),
+        )
+        return True
+
+    if data_str == "reseed:yes":
+        try:
+            raw = os.environ.get("SOURCE_CHANNELS", "")
+            channels = [ch.strip() for ch in raw.split(",") if ch.strip()]
+            await ab.db.run_async(ab.db.clear_env_seed_completed)
+            n = await ab.db.run_async(ab.db.seed_suppliers_from_env, channels)
+            await ab.db.run_async(ab.db.mark_env_seed_completed)
+            await ab.db.run_async(
+                ab.db.record_audit,
+                "env_reseed",
+                None,
+                actor_id=ab.ADMIN_USER_ID,
+                detail=f"re-seeded {n} supplier(s)",
+            )
+            try:
+                await event.delete()
+            except Exception:
+                pass
+            try:
+                await event.client.send_message(
+                    ab.ADMIN_USER_ID,
+                    ab.texts.RESEED_DONE.format(n=n),
+                    buttons=ab._home_keyboard(),
+                    parse_mode="markdown",
+                )
+            except Exception:
+                pass
+        except Exception:
+            logger.exception("reseed_from_env failed")
+            await event.answer(ab.texts.RESEED_FAIL, alert=True)
+        return True
+
+    if data_str == "supaddunresolved":
+        state = ab._wizard_state.get(ab.ADMIN_USER_ID) or {}
+        raw = state.get("raw") if state.get("step") == "add_confirm_unresolved" else None
+        if not raw:
+            await event.answer(ab.texts.SOURCE_EXPIRED, alert=True)
+            return True
+        ab._wizard_state.pop(ab.ADMIN_USER_ID, None)
+        username, _ = ab._supplier_ref_from_text(raw)
+        if not username:
+            await event.answer(ab.texts.INVALID_REF, alert=True)
+            return True
+        sid = await ab.db.run_async(
+            ab.db.add_supplier,
+            username,
+            channel_id=None,
+        )
+        ab.notify_supplier_change()
+        await ab.db.run_async(
+            ab.db.record_audit,
+            "supplier_added_unresolved",
+            sid,
+            actor_id=ab.ADMIN_USER_ID,
+            detail=raw,
+        )
+        try:
+            await event.delete()
+        except Exception:
+            pass
+        try:
+            await event.client.send_message(
+                ab.ADMIN_USER_ID,
+                ab.texts.SOURCE_STORED_UNRESOLVED.format(name=username),
+                buttons=ab._home_keyboard(),
+                parse_mode="markdown",
+            )
+        except Exception:
+            pass
+        return True
+
+    if data_str == "supadd":
+        ab._wizard_state[ab.ADMIN_USER_ID] = {"step": "add"}
+        await ab._message_delete_send(
+            event,
+            ab.texts.SOURCE_ADD_PROMPT,
+            buttons=[Button.inline(ab.texts.BTN_CANCEL, data="wiz:cancel")],
+            parse_mode="markdown",
+        )
+        return True
+
+    if data_str == "destadd":
+        ab._wizard_state[ab.ADMIN_USER_ID] = {"step": "adddest"}
+        await ab._message_delete_send(
+            event,
+            ab.texts.DEST_ADD_PROMPT,
+            buttons=[Button.inline(ab.texts.BTN_CANCEL, data="wiz:cancel")],
+            parse_mode="markdown",
+        )
+        return True
+
+    if data_str == "mainchan:view":
+        current = ab.get_dest_channel()
+        text = ab.texts.MAIN_CHANNEL_CARD.format(current=current or "(None)")
+        buttons = [
+            [Button.inline("Change Main Channel", data="mainchan:edit")],
+            [Button.inline(ab.texts.BTN_BACK, data="menu:destinations")],
+        ]
+        await ab._message_delete_send(event, text, buttons=buttons, parse_mode="markdown")
+        return True
+
+    if data_str == "mainchan:edit":
+        ab._wizard_state[ab.ADMIN_USER_ID] = {"step": "set_main_channel"}
+        text = ab.texts.MAIN_CHANNEL_PROMPT
+        buttons = [[Button.inline(ab.texts.BTN_CANCEL, data="wiz:cancel")]]
+        await ab._message_delete_send(event, text, buttons=buttons, parse_mode="markdown")
+        return True
+    return False

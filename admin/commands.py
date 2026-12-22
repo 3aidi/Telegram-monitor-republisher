@@ -1,0 +1,472 @@
+"""Admin command handlers (slash commands and reply-keyboard buttons)."""
+
+import logging
+import os
+
+from telethon import Button, events
+
+import admin_bot as ab
+
+logger = logging.getLogger("admin_bot")
+
+def register(bot, check_admin):
+    @bot.on(events.NewMessage(pattern=r"^(?:/start|/help|/home|/menu|🏠 Home|❓ Help)"))
+    async def handle_start(event):
+        if not await check_admin(event):
+            return
+        await event.reply(ab._help_text(), buttons=ab._home_keyboard())
+
+    @bot.on(events.NewMessage(pattern=r"^(?:/suppliers|/sources|📋 Sources)"))
+    async def handle_suppliers(event):
+        if not await check_admin(event):
+            return
+        suppliers = ab.db.list_suppliers(active_only=False)
+        text = ab._sources_menu_text(suppliers)
+        if suppliers:
+            await event.reply(
+                text,
+                buttons=ab._sources_buttons(suppliers),
+                parse_mode=None,
+            )
+        else:
+            await event.reply(
+                text + "\nTap **➕ Add Source** to configure your first one.",
+                buttons=ab._sources_buttons(suppliers),
+                parse_mode=None,
+            )
+
+    @bot.on(events.NewMessage(pattern=ab.HEADERS_ROUTE_RE))
+    async def handle_headers(event):
+        if not await check_admin(event):
+            return
+        headers = ab.db.list_headers()
+        text, entities = ab._headers_menu_payload(headers)
+        buttons = ab._headers_buttons(headers)
+        if entities:
+            try:
+                await event.reply(text, buttons=buttons, formatting_entities=entities)
+                return
+            except Exception:
+                pass
+        await event.reply(
+            text,
+            buttons=buttons,
+            parse_mode="markdown",
+        )
+
+    @bot.on(events.NewMessage(pattern=r"^(?:/pause|/resume|⏸ All Stop|▶ All Start)$"))
+    async def handle_pause_toggle(event):
+        if not await check_admin(event):
+            return
+        paused = ab.db.is_paused()
+        await ab.db.run_async(ab.db.set_paused, not paused)
+        state_label = ab.texts.PAUSE_ON if not paused else ab.texts.PAUSE_OFF
+        await event.reply(
+            state_label,
+            buttons=ab._home_keyboard(),
+            parse_mode="markdown",
+        )
+
+    @bot.on(events.NewMessage(pattern=r"^(?:💤 I'm Asleep|☀️ I'm Awake)$"))
+    async def handle_asleep_toggle(event):
+        if not await check_admin(event):
+            return
+        asleep = ab.db.is_buyer_asleep()
+        await ab.db.run_async(ab.db.set_buyer_asleep, not asleep)
+        state_label = ab.texts.ASLEEP_ON if not asleep else ab.texts.ASLEEP_OFF
+        await event.reply(state_label, buttons=ab._home_keyboard(), parse_mode="markdown")
+
+    @bot.on(events.NewMessage(pattern=r"^/addsupplier(?:\s+(.+))?"))
+    async def handle_add_supplier(event):
+        if not await check_admin(event):
+            return
+        arg = (event.pattern_match.group(1) or "").strip()
+        if not arg:
+            await event.reply(
+                ab.texts.SOURCE_ADD_PROMPT,
+                buttons=ab._home_keyboard(),
+            )
+            return
+        await ab._run_add_supplier_flow(event, arg)
+
+    @bot.on(events.NewMessage(pattern=r"^/adddestination(?:\s+(.+))?"))
+    async def handle_add_destination(event):
+        if not await check_admin(event):
+            return
+        arg = (event.pattern_match.group(1) or "").strip()
+        if not arg:
+            await event.reply(
+                ab.texts.DEST_ADD_USAGE,
+                buttons=ab._home_keyboard(),
+            )
+            return
+        await ab._run_add_destination_flow(event, arg)
+
+    @bot.on(events.NewMessage(pattern=r"^(?:/setchannel|/setmainchannel|/mainchannel)(?:\s+(.+))?"))
+    async def handle_set_main_channel(event):
+        if not await check_admin(event):
+            return
+        arg = (event.pattern_match.group(1) or "").strip()
+        if not arg:
+            ab._wizard_state[ab.ADMIN_USER_ID] = {"step": "set_main_channel"}
+            current = ab.get_dest_channel()
+            await event.reply(
+                ab.texts.MAIN_CHANNEL_CARD.format(current=current or "(None)"),
+                buttons=[[Button.inline(ab.texts.BTN_CANCEL, data="wiz:cancel")]],
+                parse_mode="markdown",
+            )
+            return
+        await ab._run_set_main_channel_flow(event, arg)
+
+    @bot.on(events.NewMessage(pattern=ab.DESTINATIONS_ROUTE_RE))
+    async def handle_destinations(event):
+        if not await check_admin(event):
+            return
+        destinations = await ab.db.run_async(ab.db.get_destination_health)
+        await event.reply(
+            ab._destinations_menu_text(destinations),
+            buttons=ab._destinations_buttons(destinations),
+            parse_mode=None,
+        )
+
+    @bot.on(events.NewMessage(pattern=r"^/syncdestinations\b"))
+    async def handle_sync_destinations(event):
+        if not await check_admin(event):
+            return
+        cl = ab.forward_client_ref if (ab.forward_client_ref and ab.forward_client_ref.is_connected()) else ab.user_client_ref
+        if not cl or not cl.is_connected():
+            await event.reply(
+                ab.texts.SYNC_NO_CLIENT,
+                buttons=ab._home_keyboard(),
+            )
+            return
+        status_msg = await event.reply(ab.texts.SYNC_SCANNING)
+        main_mod = ab._get_main_module()
+        try:
+            added = await main_mod.sync_destinations_from_forward_client(cl, bot)
+            if added:
+                await status_msg.edit(
+                    ab.texts.SYNC_ADDED.format(n=added),
+                    buttons=ab._home_keyboard(),
+                )
+            else:
+                await status_msg.edit(
+                    ab.texts.SYNC_NONE,
+                    buttons=ab._home_keyboard(),
+                )
+        except Exception as exc:
+            logger.exception("Error running /syncdestinations")
+            await status_msg.edit(ab.texts.SYNC_FAIL.format(error=exc), buttons=ab._home_keyboard())
+
+    @bot.on(events.NewMessage(pattern=r"^(?:/forwarders|👥 Forwarders)"))
+    async def handle_forwarders(event):
+        if not await check_admin(event):
+            return
+        text, buttons = await ab._forwarders_menu_payload()
+        await event.reply(text, buttons=buttons, parse_mode="markdown")
+
+    @bot.on(events.NewMessage(pattern=r"^/removesupplier(?:\s+(.+))?"))
+    async def handle_remove_supplier(event):
+        if not await check_admin(event):
+            return
+        arg = (event.pattern_match.group(1) or "").strip()
+        if not arg:
+            await event.reply(
+                ab.texts.SOURCE_REMOVE_USAGE,
+                buttons=ab._home_keyboard(),
+            )
+            return
+
+        s = ab.db.get_supplier_by_chat(username=arg.lstrip("@"))
+        if not s:
+            await event.reply(ab.texts.SOURCE_REMOVE_MISSING.format(name=arg.lstrip('@')), buttons=ab._home_keyboard())
+            return
+        await ab.db.run_async(ab.db.delete_supplier, s["id"])
+        await ab.db.run_async(
+            ab.db.record_audit,
+            "supplier_deleted",
+            None,
+            actor_id=event.sender_id,
+            detail=f"@{arg.lstrip('@')}",
+        )
+        await event.reply(ab.texts.SOURCE_REMOVED.format(name=arg.lstrip('@')), buttons=ab._home_keyboard())
+
+    @bot.on(events.NewMessage(pattern=r"^/dedupe_suppliers$"))
+    async def handle_dedupe_suppliers(event):
+        if not await check_admin(event):
+            return
+        summary = await ab.db.run_async(ab.db.dedupe_suppliers)
+        merges = summary.get("merges", [])
+        if not merges:
+            await event.reply(
+                ab.texts.DEDUPE_NONE,
+                buttons=ab._home_keyboard(),
+            )
+            return
+        lines = [ab.texts.DEDUPE_TITLE.format(n=summary['rows_removed'])]
+        for m in merges:
+            lines.append(ab.texts.DEDUPE_LINE.format(removed=m['removed'], into=m['merged_into']))
+        for m in merges:
+            await ab.db.run_async(
+                ab.db.record_audit,
+                "supplier_dedupe",
+                None,
+                actor_id=event.sender_id,
+                detail=str(m),
+            )
+        await event.reply("\n".join(lines), buttons=ab._home_keyboard(), parse_mode="markdown")
+        suppliers = ab.db.list_suppliers(active_only=False)
+        await event.client.send_message(
+            ab.ADMIN_USER_ID,
+            ab._sources_menu_text(suppliers),
+            buttons=ab._sources_buttons(suppliers),
+            parse_mode=None,
+        )
+
+    @bot.on(events.NewMessage(pattern=r"^/reseed_from_env$"))
+    async def handle_reseed_from_env(event):
+        if not await check_admin(event):
+            return
+        raw = os.environ.get("SOURCE_CHANNELS", "")
+        channels = [ch.strip() for ch in raw.split(",") if ch.strip()]
+        preview = ", ".join(f"`{c}`" for c in channels) if channels else ab.texts.RESEED_NONE
+        await event.reply(
+            ab.texts.RESEED_ASK.format(preview=preview),
+            buttons=[
+                [Button.inline(ab.texts.BTN_RESEED_YES, data="reseed:yes")],
+                [Button.inline(ab.texts.BTN_CANCEL_X, data="wiz:cancel")],
+            ],
+        )
+
+    @bot.on(events.NewMessage(pattern=r"^(?:/status|📊 Status)"))
+    async def handle_status(event):
+        if not await check_admin(event):
+            return
+        await event.reply(ab._status_report_text(), buttons=ab._home_keyboard())
+
+    @bot.on(events.NewMessage(pattern=r"^(?:/pending|⏳ Pending|/review|⏳ Review)"))
+    async def handle_pending(event):
+        if not await check_admin(event):
+            return
+        await ab._send_pending_page(event, bot, 0)
+
+    @bot.on(events.NewMessage(pattern=r"^/(?:skipall|skipallpending)(?:\s+(confirm))?$"))
+    async def handle_skip_all(event):
+        if not await check_admin(event):
+            return
+        arg = (event.pattern_match.group(1) or "").strip().lower()
+        count = ab.db.count_pending_listings()
+        if count == 0:
+            await event.reply(ab.texts.NO_PENDING_PAGE)
+            return
+        if arg == "confirm":
+            skipped_count = await ab.db.run_async(
+                ab.db.skip_all_pending_listings, actor_id=event.sender_id
+            )
+            ab._drafts.clear()
+            ab._review_session_total = 0
+            ab._review_session_done = 0
+            await event.reply(
+                ab.texts.SKIP_ALL_DONE.format(count=skipped_count),
+                parse_mode="markdown",
+            )
+            return
+        confirm_buttons = [
+            [
+                Button.inline(ab.texts.BTN_SKIP_ALL_YES, data="confirm_skip_all_pending"),
+                Button.inline(ab.texts.BTN_CANCEL, data="cancel_skip_all"),
+            ]
+        ]
+        await event.reply(
+            ab.texts.SKIP_ALL_CONFIRM.format(count=count),
+            buttons=confirm_buttons,
+            parse_mode="markdown",
+        )
+
+    @bot.on(events.NewMessage(pattern=r"^(?:/skipped|🚫 Skipped)"))
+    async def handle_skipped(event):
+        if not await check_admin(event):
+            return
+        skips = ab.db.get_skipped_listings(limit=ab._PAGE_SIZE, offset=0)
+        if not skips:
+            await event.reply(ab.texts.SKIPPED_EMPTY, buttons=ab._home_keyboard())
+            return
+
+        text, buttons = ab._skipped_digest(skips, 0, ab.db.count_skipped_listings())
+        await event.reply(text, buttons=buttons, parse_mode="markdown")
+
+    @bot.on(events.NewMessage(pattern=r"^(?:/published|✅ Published|/posts|✅ Posts)"))
+    async def handle_published(event):
+        if not await check_admin(event):
+            return
+        rows = ab.db.get_published_listings(limit=ab._PAGE_SIZE, offset=0)
+        if not rows:
+            await event.reply(ab.texts.PUBLISHED_EMPTY, buttons=ab._home_keyboard())
+            return
+
+        text, buttons = ab._published_digest(rows, 0, ab.db.count_published_listings())
+        await event.reply(text, buttons=buttons, parse_mode="markdown")
+
+    @bot.on(events.NewMessage(pattern=r"^/post(?:[ \t]+(\d+))?"))
+    async def handle_post(event):
+        if not await check_admin(event):
+            return
+        arg = event.pattern_match.group(1)
+        if not arg:
+            await event.reply(
+                ab.texts.POST_USAGE,
+                buttons=ab._home_keyboard(),
+            )
+            return
+        post = ab.db.get_post_by_number(int(arg))
+        if not post:
+            await event.reply(
+                ab.texts.POST_NOT_FOUND.format(text=arg),
+                buttons=ab._home_keyboard(),
+            )
+            return
+        text, buttons = ab._post_card(post)
+        await event.reply(text, buttons=buttons, parse_mode="markdown")
+
+    @bot.on(events.NewMessage(pattern=r"^/sold(?:[ \t]+(\d+))?"))
+    async def handle_sold(event):
+        if not await check_admin(event):
+            return
+        arg = event.pattern_match.group(1)
+        if not arg:
+            await event.reply(
+                ab.texts.SOLD_USAGE,
+                buttons=ab._home_keyboard(),
+            )
+            return
+        await ab._execute_sold(event, post_number=int(arg))
+
+    @bot.on(events.NewMessage(pattern=r"^/setseq(?:[ \t]+(\d+))?"))
+    async def handle_setseq(event):
+        if not await check_admin(event):
+            return
+        arg = event.pattern_match.group(1)
+        cur_seq = ab.db.get_setting("post_counter") or ab.db.get_setting("post_seq") or "0"
+        try:
+            cur_int = int(cur_seq)
+        except ValueError:
+            cur_int = 0
+        if not arg:
+            await event.reply(
+                f"🔢 **Post Sequence Number**\n\n"
+                f"• Current sequence counter: `#{cur_int}`\n"
+                f"• Next published post will be: `#{cur_int + 1}`\n\n"
+                f"To change the sequence, send:\n`/setseq <next_post_number>`\n"
+                f"Example: `/setseq 854` sets next post to `#854`.",
+                buttons=ab._home_keyboard(),
+                parse_mode="markdown",
+            )
+            return
+        target = int(arg)
+        if target < 1:
+            await event.reply("⚠️ Sequence number must be at least 1.", buttons=ab._home_keyboard())
+            return
+        val = target - 1
+        await ab.db.run_async(ab.db.set_setting, "post_counter", str(val))
+        await ab.db.run_async(ab.db.set_setting, "post_seq", str(val))
+        await ab.db.run_async(
+            ab.db.record_audit,
+            "set_seq",
+            None,
+            actor_id=event.sender_id,
+            detail=f"Next post set to #{target} (counter={val})",
+        )
+        await event.reply(
+            f"✅ **Sequence Updated**\n\nNext published post will be **#{target}**.",
+            buttons=ab._home_keyboard(),
+            parse_mode="markdown",
+        )
+
+    @bot.on(events.NewMessage(pattern=r"^(?:/health|🩺 Health)"))
+    async def handle_health(event):
+        if not await check_admin(event):
+            return
+        user_ok = "🟢 Connected" if (ab.user_client_ref and ab.user_client_ref.is_connected()) else "🔴 Disconnected"
+        if ab.forward_clients_ref:
+            conn_count = len([c for c in ab.forward_clients_ref if c and hasattr(c, "is_connected") and c.is_connected()])
+            fwd_ok = f"🟢 Connected ({conn_count}/{len(ab.forward_clients_ref)} in pool)"
+        elif ab.forward_client_ref:
+            fwd_ok = "🟢 Connected" if (hasattr(ab.forward_client_ref, "is_connected") and ab.forward_client_ref.is_connected()) else "🔴 Disconnected"
+        else:
+            fwd_ok = "⚪ Shared / Not separate"
+        bot_ok = "🟢 Connected" if bot.is_connected() else "🔴 Disconnected"
+        active_srcs = len(ab.db.list_suppliers(active_only=True))
+        active_dests = len(ab.db.list_destinations(active_only=True))
+        last_inbound_raw = ab.db.get_setting("last_inbound_at", None)
+        last_inbound_disp = ab._relative_time(last_inbound_raw) if last_inbound_raw else "None recorded"
+
+        report = ab.texts.HEALTH_STATUS.format(
+            user_status=user_ok,
+            fwd_status=fwd_ok,
+            bot_status=bot_ok,
+            sources=active_srcs,
+            dests=active_dests,
+            last_msg=last_inbound_disp,
+        )
+        await event.reply(report, buttons=ab._home_keyboard(), parse_mode="markdown")
+
+    @bot.on(events.NewMessage(pattern=r"^(?:/desthealth|/dest_health|/dhealth)$"))
+    async def handle_dest_health_check(event):
+        if not await check_admin(event):
+            return
+        rows = await ab.db.run_async(ab.db.get_destination_health)
+        text = ab.format_destination_health_report(rows)
+        dead = [r for r in rows if r.get("is_dead")]
+        health_btns = [
+            [Button.inline("📋 View Destinations", data="menu:destinations")],
+            [Button.inline("🔄 Refresh", data="desthealth:view"), Button.inline("👥 Forwarders", data="forwarders:view")],
+            [Button.inline(ab.texts.BTN_HOME, data="menu:home")],
+        ]
+        if not text:
+            total_active = len([r for r in rows if r.get("active")])
+            await event.reply(
+                f"📊 <b>Destination Health Check</b>\n\n"
+                f"✅ <b>All destinations are healthy!</b>\n"
+                f"• Total configured: {len(rows)}\n"
+                f"• Active: {total_active}\n"
+                f"• Delivering without persistent errors.",
+                buttons=health_btns,
+                parse_mode="html",
+            )
+            return
+
+        buttons = []
+        if dead:
+            buttons.append([Button.inline(f"Delete All Dead ({len(dead)})", data="destdel:all_dead")])
+        buttons.extend(health_btns)
+        await event.reply(text, buttons=buttons, parse_mode="html")
+
+    @bot.on(events.NewMessage(pattern=r"^/preview(?:[ \t]+(\d+))?"))
+    async def handle_preview(event):
+        if not await check_admin(event):
+            return
+        arg = (event.pattern_match.group(1) or "").strip()
+        if not arg:
+            await event.reply(
+                ab.texts.PREVIEW_USAGE,
+                buttons=ab._home_keyboard(),
+            )
+            return
+
+        listing = ab.db.get_listing_by_id(int(arg))
+        if not listing:
+            await event.reply(ab.texts.NOT_FOUND_LISTING, buttons=ab._home_keyboard())
+            return
+
+        try:
+            preview_text = await ab._build_preview_text(listing)
+            await event.reply(
+                ab.texts.PREVIEW.format(id=arg, text=preview_text),
+                buttons=ab._listing_action_buttons(listing),
+            )
+        except Exception as exc:
+            logger.warning("Preview too long to send for listing #%s: %s", arg, exc)
+            await event.reply(
+                ab.texts.PREVIEW_TOO_LONG.format(id=arg),
+                buttons=ab._home_keyboard(),
+            )

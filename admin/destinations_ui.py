@@ -1,0 +1,713 @@
+"""Destination/forwarder menus, add flows, home/status text."""
+
+import logging
+import os
+import re
+from typing import List, Optional, Tuple
+
+from telethon import Button
+
+import admin_bot as ab
+
+logger = logging.getLogger("admin_bot")
+
+def _page_window(
+    total: int, page: int, page_size: Optional[int] = None
+) -> Tuple[int, int, int, bool, bool]:
+    """Compute pagination indices for a zero-based ``page``.
+
+    Returns ``(start, end, page_count, has_prev, has_next)``. Negative pages
+    clamp to 0; pages past the final page clamp to the last valid page;
+    ``total=0`` yields an empty first page so callers render the normal empty
+    result instead of crashing. The returned ``start`` is always ``page * size``
+    for the clamped page.
+    """
+    size = page_size or ab._PAGE_SIZE
+    if total <= 0:
+        return 0, 0, 1, False, False
+    page_count = (total + size - 1) // size
+    page = max(0, min(int(page), page_count - 1))
+    start = page * size
+    end = min(start + size, total)
+    return start, end, page_count, page > 0, end < total
+
+
+def _nav_row(
+    kind: str, page: int, page_count: int, back_data: Optional[str] = None
+) -> List[List[object]]:
+    """Navigation row:
+    - If page_count <= 1: return [] (no pagination buttons).
+    - First page (page == 0): only [ Next ] if page_count > 1.
+    - Middle pages (0 < page < page_count - 1): both [ Back ] and [ Next ].
+    - Last page (page == page_count - 1 and page > 0): only [ Back ].
+    """
+    if page_count <= 1:
+        if back_data:
+            return [[Button.inline(ab.texts.BTN_BACK, data=back_data)]]
+        return []
+    row = []
+    if page > 0:
+        row.append(Button.inline(ab.texts.BTN_BACK, data=f"{kind}:page:{page - 1}"))
+    if page + 1 < page_count:
+        row.append(Button.inline(ab.texts.BTN_NEXT, data=f"{kind}:page:{page + 1}"))
+    return [row] if row else []
+
+
+def _page_footer(page: int, page_count: int) -> str:
+    """'Page X of Y' for multi-page lists; '' for a single page."""
+    if page_count <= 1:
+        return ""
+    return f"Page {page + 1} of {page_count}"
+
+
+def _sources_menu_text(suppliers: List[dict], page: int = 0) -> str:
+    if not suppliers:
+        return ab.texts.SOURCES_EMPTY
+    _, _, page_count, _, _ = _page_window(len(suppliers), page)
+    footer = _page_footer(page, page_count)
+    msg = ab.texts.SOURCES_MENU
+    if footer:
+        msg += f"\n\n{footer}"
+    return msg
+
+
+def _sources_buttons(suppliers: List[dict], page: int = 0) -> List[List[object]]:
+    start, end, page_count, _, _ = _page_window(len(suppliers), page)
+    buttons = []
+    for s in suppliers[start:end]:
+        icon = ab._source_status_icon(s)
+        label = f"{icon} {ab._pretty_source(s.get('channel_username'), s.get('display_name'))}"
+        buttons.append([Button.inline(label, data=f"sup:{s['id']}")])
+    buttons.extend(_nav_row("sup", page, page_count, back_data="menu:home"))
+    buttons.append([Button.inline(ab.texts.BTN_ADD_SOURCE, data="supadd")])
+    return buttons
+
+
+# ---- Destinations submenu (DEST-1) ----------------------------------------
+def _destination_icon(d: dict) -> str:
+    if not d.get("active"):
+        return "🔴"
+    # DEST-HEALTH: the active/not-active dot is not enough on its own. A group
+    # the account was banned from still shows as "active" and still swallows a
+    # doomed forward on every post, so surface delivery health next to it.
+    if d.get("is_dead"):
+        return "❌"
+    if d.get("is_flapping"):
+        return "⚠️"
+    if d.get("is_throttled"):
+        return "⏳"
+    return "🟢"
+
+
+def _destination_health_note(d: dict) -> str:
+    """Short delivery-health suffix for a destination row, or '' if healthy."""
+    if not d.get("active"):
+        return " (disabled)"
+    if d.get("is_dead"):
+        return f" — not delivering ({d.get('failures', 0)}/{d.get('attempts', 0)} failed)"
+    if d.get("is_flapping"):
+        return f" — {d.get('fail_pct', 0):.0f}% failed"
+    if d.get("is_throttled"):
+        return f" — rate limited, {d.get('deferred', 0)} queued"
+    return ""
+
+
+def _destination_label(d: dict) -> str:
+    title = (d.get("title") or "").strip()
+    ref = str(d.get("chat_id") or "")
+    if title:
+        return title
+    if ref.startswith("@"):
+        return ref
+    if ref.lstrip("-").isdigit():
+        return f"chat {ref}"
+    return ref or "?"
+
+
+from core.runtime import (
+    destination_username as _destination_username,  # noqa: F401
+    destination_open_url,
+    format_destination_health_report,  # noqa: F401  (re-export for admin handlers)
+    leave_destination_chat,  # noqa: F401  (re-export for admin.callbacks)
+)
+
+
+def _destination_open_button(chat_ref, label: str = ab.texts.BTN_OPEN_CHAT):
+    """A Button.url that opens the destination chat, or None if it is private."""
+    url = destination_open_url(chat_ref)
+    return Button.url(label, url) if url else None
+
+
+def _destination_id_line(chat_ref) -> str:
+    """The detail screen's 'ID:' line.
+
+    A public @username is rendered as a normal clickable link, so tapping it
+    opens the chat in Telegram. A numeric chat id is an internal identifier with
+    no public URL, so it stays plain text — no code span (which read as
+    copyable code) and no link Telegram could not open. Missing refs render as ''
+    so the caller can drop the line entirely.
+    """
+    ref = str(chat_ref or "").strip()
+    if not ref:
+        return ""
+    url = destination_open_url(ref)
+    return f"ID: [{ref}]({url})" if url else f"ID: {ref}"
+
+
+def _destination_markup(text, link_ref=None) -> str:
+    """Render a destination identifier for the admin: a t.me link when public.
+
+    Used by the one-off add/confirm messages, where an identifier is shown inline
+    instead of on the detail screen. `link_ref` is the stored peer reference
+    ('@handle' or a numeric id) that decides whether a link is possible, so a
+    public username is tappable while a numeric id or an unrecognised reference
+    stays plain text rather than becoming a link that cannot resolve.
+    """
+    shown = str(text or "").strip()
+    if not shown:
+        return ""
+    url = destination_open_url(link_ref if link_ref is not None else text)
+    return f"[{shown}]({url})" if url else shown
+
+
+def _destinations_menu_text(destinations: List[dict], page: int = 0) -> str:
+    if not destinations:
+        return ab.texts.DESTS_EMPTY
+    _, _, page_count, _, _ = _page_window(len(destinations), page, page_size=ab._DEST_PAGE_SIZE)
+    footer = _page_footer(page, page_count)
+    active_count = sum(1 for d in destinations if d.get("active"))
+    chan = ab.get_dest_channel() or "(None)"
+    msg = (
+        f"📫 **Destinations Overview**\n"
+        f"• Configured: **{len(destinations)}** ({active_count} active)\n"
+        f"• Main Channel: `{chan}`\n"
+    )
+    if footer:
+        msg += f"• {footer}\n"
+    msg += "\nTap a destination below to manage settings:\n"
+    return msg
+
+
+def _destinations_buttons(destinations: List[dict], page: int = 0) -> List[List[object]]:
+    start, end, page_count, _, _ = _page_window(len(destinations), page, page_size=ab._DEST_PAGE_SIZE)
+    buttons = []
+    for d in destinations[start:end]:
+        icon = _destination_icon(d)
+        label = f"{icon} {_destination_label(d)}{_destination_health_note(d)}"
+        # The list is a management menu only: every row stays a single 'dest:<id>'
+        # button that opens the detail screen. The chat's t.me link lives on that
+        # screen (_edit_destination_menu), not here, so this list keeps one
+        # predictable tap target per destination.
+        buttons.append([Button.inline(label, data=f"dest:{d['id']}")])
+    buttons.extend(_nav_row("dest", page, page_count, back_data="menu:home"))
+    buttons.append([
+        Button.inline(ab.texts.BTN_ADD_DEST, data="destadd"),
+        Button.inline(ab.texts.BTN_MAIN_CHANNEL, data="mainchan:view"),
+    ])
+    buttons.append([
+        Button.inline("📊 Health", data="desthealth:view"),
+        Button.inline("👥 Forwarders", data="forwarders:view"),
+    ])
+    return buttons
+
+
+async def _edit_destination_menu(event, d: dict) -> None:
+    """Render the destination detail menu (also used after an enable/disable tap)."""
+    did = d["id"]
+    icon = _destination_icon(d)
+    label = _destination_label(d)
+    toggle_label = ab.texts.BTN_PAUSE_TRAILING if d["active"] else ab.texts.BTN_RESUME_ITEM
+    # DEST-HEALTH: show WHY a destination is not receiving, and the last error,
+    # so a banned group is diagnosable without reading the journal.
+    health_lines = ""
+    attempts = int(d.get("attempts") or 0)
+    if d.get("is_throttled"):
+        # Rate limiting is the account's problem, not this group's. Say so, so
+        # the admin does not disable a destination that will deliver fine.
+        health_lines = ab.texts.DEST_HEALTH_THROTTLED.format(deferred=d.get('deferred', 0))
+    elif attempts:
+        if d.get("is_dead"):
+            verdict = ab.texts.DEST_V_DEAD
+        elif d.get("is_flapping"):
+            verdict = ab.texts.DEST_V_FLAPPING.format(pct=d.get('fail_pct', 0))
+        elif d.get("fail_pct", 0) >= 25:
+            verdict = ab.texts.DEST_V_FAILING.format(pct=d.get('fail_pct', 0))
+        else:
+            verdict = ab.texts.DEST_V_OK
+        health_lines = ab.texts.DEST_HEALTH_ATTEMPTS.format(
+            verdict=verdict,
+            successes=d.get('successes', 0),
+            attempts=attempts,
+        )
+        if d.get("last_success_at"):
+            health_lines += ab.texts.DEST_HEALTH_LAST_OK.format(when=d['last_success_at'][:16].replace('T', ' '))
+    else:
+        health_lines = ab.texts.DEST_HEALTH_NO_ATTEMPTS
+    if d.get("last_error"):
+        reason = str(d["last_error"]).split(" (caused by")[0][:120]
+        health_lines += ab.texts.DEST_HEALTH_LAST_ERR.format(reason=reason)
+    id_line = _destination_id_line(d.get("chat_id"))
+    open_chat = _destination_open_button(d.get("chat_id"))
+    inv_link = d.get("invite_link")
+    is_numeric = str(d.get("chat_id") or "").lstrip("-").isdigit()
+    rows = []
+    if open_chat is not None:
+        rows.append([open_chat])
+    rows.append([Button.inline(toggle_label, data=f"desttoggle:{did}")])
+    rows.append([Button.inline(ab.texts.BTN_DELETE_PERM, data=f"destdel:{did}")])
+    if inv_link:
+        rows.append([
+            Button.inline("🔗 Update Link", data=f"destlink:{did}"),
+            Button.inline("🚀 Sync Accounts", data=f"destjoin:{did}"),
+        ])
+    elif is_numeric:
+        rows.append([Button.inline("🔗 Set Invite Link", data=f"destlink:{did}")])
+    rows.append([Button.inline(ab.texts.BTN_BACK, data="menu:destinations")])
+    header = ab.texts.DEST_HEADER.format(
+        icon=icon,
+        name=label,
+        state=ab.texts.DEST_STATE_ON if d['active'] else ab.texts.DEST_STATE_OFF,
+    )
+    if id_line:
+        header += f"\n{id_line}"
+    if inv_link:
+        header += f"\nInvite Link: `{inv_link}`"
+    elif str(d.get("chat_id") or "").lstrip("-").isdigit():
+        header += "\nInvite Link: _None (Private group)_"
+    await ab._message_delete_send(
+        event,
+        ab.texts.DEST_DETAIL_CARD.format(header=header, health=health_lines),
+        buttons=rows,
+    )
+
+
+async def _resolve_destination_peer(target) -> Optional[object]:
+    """Resolve a destination chat entity using forward_client_ref or user_client_ref."""
+    clients = []
+    for fc in ab.forward_clients_ref:
+        if fc and hasattr(fc, "is_connected") and fc.is_connected() and fc not in clients:
+            clients.append(fc)
+    if ab.forward_client_ref and ab.forward_client_ref.is_connected() and ab.forward_client_ref not in clients:
+        clients.append(ab.forward_client_ref)
+    if ab.user_client_ref and ab.user_client_ref.is_connected() and ab.user_client_ref not in clients:
+        clients.append(ab.user_client_ref)
+
+    for cl in clients:
+        try:
+            return await cl.get_entity(target)
+        except Exception:
+            try:
+                await cl.get_dialogs(limit=100)
+                return await cl.get_entity(target)
+            except Exception:
+                pass
+    return None
+
+
+async def _forwarders_menu_payload() -> Tuple[str, List[List[object]]]:
+    """Render the forwarder accounts pool dashboard and action buttons."""
+    accounts = await ab.db.run_async(ab.db.list_forward_accounts)
+    active_count = sum(1 for a in accounts if a.get("active"))
+
+    header = (
+        f"👥 **Forwarder Accounts Pool** ({active_count} Active)\n"
+        f"{ab.texts.LINE}\n"
+        f"Posts are forwarded to groups with cascading failover:\n"
+        f"• **1st account** forwards\n"
+        f"• If restricted/banned, **2nd account** takes over\n"
+        f"• Stops on success and proceeds to the next group\n\n"
+    )
+
+    body_lines = []
+    if not accounts:
+        body_lines.append("_No dedicated forwarder accounts added yet._\n_The main listener account is currently used as fallback._")
+    else:
+        connected_sessions = set()
+        for cl in ab.forward_clients_ref:
+            try:
+                if hasattr(cl, "session") and hasattr(cl.session, "filename"):
+                    fn = os.path.splitext(os.path.basename(str(cl.session.filename or "")))[0]
+                    if fn:
+                        connected_sessions.add(fn)
+            except Exception:
+                pass
+
+        for idx, acct in enumerate(accounts, start=1):
+            s_name = acct.get("session_name")
+            display = acct.get("display_name") or acct.get("phone") or s_name
+            username_part = f" (@{acct['username']})" if acct.get("username") else ""
+
+            is_conn = s_name in connected_sessions or (
+                len(ab.forward_clients_ref) >= idx and getattr(ab.forward_clients_ref[idx - 1], "is_connected", lambda: False)()
+            )
+            status_icon = "🟢 Ready" if is_conn else "⚪ Offline"
+            if not acct.get("active"):
+                status_icon = "⏸️ Paused"
+
+            body_lines.append(f"**{idx}.** {display}{username_part}\n    └ Status: {status_icon}")
+
+    full_text = header + "\n\n".join(body_lines) + f"\n\n{ab.texts.LINE}"
+
+    buttons: List[List[object]] = [
+        [
+            Button.inline("Add Forwarder", data="fwdadd:start"),
+            Button.inline("Auto-Join Groups", data="fwdjoin:all"),
+        ]
+    ]
+
+    if accounts:
+        del_row: List[object] = []
+        for idx, a in enumerate(accounts, start=1):
+            lbl = "Remove" if len(accounts) == 1 else f"Remove #{idx}"
+            del_row.append(Button.inline(lbl, data=f"fwddel:{a['id']}"))
+            if len(del_row) == 2:
+                buttons.append(del_row)
+                del_row = []
+        if del_row:
+            buttons.append(del_row)
+
+    buttons.append([
+        Button.inline("Destinations", data="menu:destinations"),
+        Button.inline(ab.texts.BTN_HOME, data="menu:home"),
+    ])
+
+    return full_text, buttons
+
+
+async def _run_add_destination_flow(event, text: str, fwd=None) -> None:
+    """Resolve-first, then-persist add flow used by /adddestination and the wizard.
+
+    A destination is a chat the bot-forwards posts TO, so resolution matters
+    less than for sources (delivery just needs a peer): numeric ids and '@'
+    usernames are stored as-is; an unresolvable username is confirmed explicitly
+    before being saved (destaddunresolved) instead of guessing silently.
+    """
+    if fwd is not None:
+        raw_chat_id = ab._channel_id_from_fwd(fwd)
+        if raw_chat_id is None:
+            await event.reply(
+                ab.texts.DEST_BAD_FORWARD,
+                buttons=ab._home_keyboard(),
+            )
+            return
+        chat_ref = ab.db.normalize_channel_id(raw_chat_id)
+        entity = await _resolve_destination_peer(chat_ref)
+        display = ab._entity_display(entity, fallback=f"chat {chat_ref}")
+        entity_username = (
+            (getattr(entity, "username", None) or "").strip().lstrip("@") or None
+        )
+        store_ref = f"@{entity_username.lower()}" if entity_username else chat_ref
+        await ab.db.run_async(ab.db.add_destination, store_ref, display, True)
+        await ab.db.run_async(
+            ab.db.record_audit,
+            "destination_added",
+            None,
+            actor_id=ab.ADMIN_USER_ID,
+            detail=f"forwarded post -> {display} (id {chat_ref})",
+        )
+        await event.reply(
+            ab.texts.DEST_ADD_BY_FWD.format(
+                display=_destination_markup(display),
+                id=_destination_markup(chat_ref),
+            ),
+            buttons=ab._home_keyboard(),
+        )
+        return
+
+    username, numeric = ab._supplier_ref_from_text(text)
+    raw_text = (text or "").strip()
+    if not username and not raw_text.startswith("http"):
+        await event.reply(
+            ab.texts.DEST_BAD_REF,
+            buttons=ab._home_keyboard(),
+        )
+        return
+
+    from services.forwarders_manager import parse_invite_hash
+    inv_hash = parse_invite_hash(raw_text)
+    if inv_hash:
+        from telethon.tl.functions.messages import CheckChatInviteRequest, ImportChatInviteRequest
+        from telethon.tl.types import ChatInvite, ChatInviteAlready
+        from telethon.errors import UserAlreadyParticipantError
+        resolved_title = None
+        resolved_peer = None
+        clients_to_check = ([ab.user_client_ref] if ab.user_client_ref else []) + list(ab.forward_clients_ref)
+        for cl in clients_to_check:
+            if cl and hasattr(cl, "is_connected") and cl.is_connected():
+                try:
+                    res = await cl(CheckChatInviteRequest(inv_hash))
+                    if isinstance(res, ChatInviteAlready):
+                        resolved_peer = ab.db.normalize_channel_id(res.chat)
+                        resolved_title = getattr(res.chat, "title", "Private Group")
+                        break
+                    elif isinstance(res, ChatInvite):
+                        resolved_title = getattr(res, "title", "Private Group")
+                        try:
+                            upd = await cl(ImportChatInviteRequest(inv_hash))
+                            if getattr(upd, "chats", None):
+                                resolved_peer = ab.db.normalize_channel_id(upd.chats[0])
+                                resolved_title = getattr(upd.chats[0], "title", resolved_title)
+                                break
+                        except UserAlreadyParticipantError:
+                            pass
+                        except Exception:
+                            pass
+                except UserAlreadyParticipantError:
+                    pass
+                except Exception:
+                    pass
+
+        if resolved_peer is not None:
+            await ab.db.run_async(ab.db.add_destination, resolved_peer, resolved_title, True, raw_text)
+            await ab.db.run_async(
+                ab.db.record_audit,
+                "destination_added",
+                None,
+                actor_id=ab.ADMIN_USER_ID,
+                detail=f"{raw_text} -> {resolved_title} ({resolved_peer})",
+            )
+            for fc in ab.forward_clients_ref:
+                if fc and hasattr(fc, "is_connected") and fc.is_connected():
+                    try:
+                        await fc(ImportChatInviteRequest(inv_hash))
+                    except Exception:
+                        pass
+            await event.reply(
+                f"✅ **Destination Added:** {resolved_title}\nID: `{resolved_peer}`\nInvite Link: `{raw_text}`",
+                buttons=ab._home_keyboard(),
+                parse_mode="markdown",
+            )
+            return
+
+    reference = int(numeric) if numeric is not None else (username or raw_text)
+    entity = await _resolve_destination_peer(reference)
+
+    if entity is not None:
+        entity_id = ab.db.normalize_channel_id(entity)
+        entity_username = (
+            (getattr(entity, "username", None) or "").strip().lstrip("@") or None
+        )
+        display = ab._entity_display(entity, fallback=username or raw_text)
+        store_ref = (
+            f"@{entity_username.lower()}"
+            if entity_username
+            else (str(entity_id) if entity_id else username or raw_text)
+        )
+        is_invite = bool(re.search(r"(?:t\.me/\+|joinchat/)([\w-]+)", raw_text))
+        inv_to_store = raw_text if is_invite else None
+        await ab.db.run_async(ab.db.add_destination, store_ref, display, True, inv_to_store)
+        await ab.db.run_async(
+            ab.db.record_audit,
+            "destination_added",
+            None,
+            actor_id=ab.ADMIN_USER_ID,
+            detail=f"{text} -> {display}",
+        )
+        await event.reply(
+            ab.texts.DEST_ADDED.format(
+                display=_destination_markup(store_ref if entity_username else display, store_ref)
+            ),
+            buttons=ab._home_keyboard(),
+        )
+        return
+
+    if numeric is not None:
+        marked_id = ab.db.normalize_channel_id(numeric)
+        display = f"chat {marked_id}"
+        await ab.db.run_async(ab.db.add_destination, marked_id, display, True)
+        await ab.db.run_async(
+            ab.db.record_audit,
+            "destination_added",
+            None,
+            actor_id=ab.ADMIN_USER_ID,
+            detail=f"{marked_id} (numeric) -> {display}",
+        )
+        await event.reply(
+            ab.texts.DEST_ADDED.format(
+                display=_destination_markup(display) + f" (ID {_destination_markup(marked_id)})"
+            ),
+            buttons=ab._home_keyboard(),
+        )
+        return
+
+    ab._wizard_state[ab.ADMIN_USER_ID] = {"step": "adddest_confirm_unresolved", "raw": text}
+    await event.reply(
+        ab.texts.DEST_UNVERIFIED_PROMPT.format(name=_destination_markup(text)),
+        buttons=[
+            [Button.inline(ab.texts.BTN_ADD_ANYWAY, data="destaddunresolved")],
+            [Button.inline(ab.texts.BTN_CANCEL_X, data="wiz:cancel")],
+        ],
+    )
+
+
+async def _run_set_main_channel_flow(event, text: Optional[str] = None, fwd=None) -> None:
+    """Validate, resolve, and persist the new main destination channel."""
+    if fwd is not None:
+        raw_chat_id = ab._channel_id_from_fwd(fwd)
+        if raw_chat_id is None:
+            await event.reply(
+                ab.texts.MAIN_CHANNEL_BAD_REF,
+                buttons=ab._home_keyboard(),
+                parse_mode="markdown",
+            )
+            return
+        chat_ref = str(ab.db.normalize_channel_id(raw_chat_id))
+        entity = await _resolve_destination_peer(ab.db.to_peer_reference(chat_ref))
+        display = ab._entity_display(entity, fallback=f"channel {chat_ref}")
+        old_channel = ab.get_dest_channel()
+        ab.set_dest_channel(chat_ref)
+        await ab.db.run_async(
+            ab.db.record_audit,
+            "main_channel_changed",
+            None,
+            actor_id=ab.ADMIN_USER_ID,
+            detail=f"{old_channel} -> {chat_ref} ({display})",
+        )
+        await event.reply(
+            ab.texts.MAIN_CHANNEL_UPDATED.format(
+                display=f"{display} (`{chat_ref}`)",
+                previous=old_channel or "None",
+            ),
+            buttons=ab._home_keyboard(),
+            parse_mode="markdown",
+        )
+        return
+
+    raw_text = (text or "").strip()
+    username, numeric = ab._supplier_ref_from_text(raw_text)
+    if not username and numeric is None and not (raw_text.startswith("-100") and raw_text[1:].isdigit()):
+        await event.reply(
+            ab.texts.MAIN_CHANNEL_BAD_REF,
+            buttons=ab._home_keyboard(),
+            parse_mode="markdown",
+        )
+        return
+
+    if numeric is not None:
+        target_ref = str(ab.db.normalize_channel_id(numeric))
+    elif raw_text.startswith("-100") and raw_text[1:].isdigit():
+        target_ref = raw_text
+    elif username:
+        target_ref = f"@{username.lstrip('@')}"
+    else:
+        target_ref = raw_text
+
+    entity = await _resolve_destination_peer(ab.db.to_peer_reference(target_ref))
+    old_channel = ab.get_dest_channel()
+    ab.set_dest_channel(target_ref)
+    await ab.db.run_async(
+        ab.db.record_audit,
+        "main_channel_changed",
+        None,
+        actor_id=ab.ADMIN_USER_ID,
+        detail=f"{old_channel} -> {target_ref}",
+    )
+
+    if entity is not None:
+        display = ab._entity_display(entity, fallback=target_ref)
+        await event.reply(
+            ab.texts.MAIN_CHANNEL_UPDATED.format(
+                display=f"{display} (`{target_ref}`)",
+                previous=old_channel or "None",
+            ),
+            buttons=ab._home_keyboard(),
+            parse_mode="markdown",
+        )
+    else:
+        await event.reply(
+            ab.texts.MAIN_CHANNEL_UPDATED_UNVERIFIED.format(
+                channel=target_ref,
+                previous=old_channel or "None",
+            ),
+            buttons=ab._home_keyboard(),
+            parse_mode="markdown",
+        )
+
+
+def _home_button_row() -> List[List[object]]:
+    """Inline "back to Home" row used by every section rendered from the Home menu."""
+    return [[Button.inline(ab.texts.BTN_HOME, data="menu:home")]]
+
+
+def _home_text() -> str:
+    paused = ab.db.is_paused()
+    state_badge = "⏸️ **Paused**" if paused else "🟢 **Active**"
+    asleep_badge = "💤 Away" if ab.db.is_buyer_asleep() else "☀️ Online"
+    try:
+        stats = ab.db.get_today_stats()
+        pub = stats.get("published", 0)
+        pend = stats.get("pending", 0)
+        skip = stats.get("total_skipped", 0)
+        kpi = f"\n📊 Today: `{pub}` published · `{pend}` pending · `{skip}` skipped"
+    except Exception:
+        kpi = ""
+    return f"⚡ **Control Center** — {state_badge} | {asleep_badge}{kpi}"
+
+
+def _home_inline_keyboard() -> List[List[object]]:
+    """Inline navigation for the Home landing message."""
+    pause_label = "Resume" if ab.db.is_paused() else "Pause"
+    return [
+        [
+            Button.inline("Pending", data="home:pending"),
+            Button.inline("Sources", data="menu:sources"),
+        ],
+        [
+            Button.inline("Published", data="home:published"),
+            Button.inline("Destinations", data="menu:destinations"),
+        ],
+        [
+            Button.inline("Skipped", data="home:skipped"),
+            Button.inline(pause_label, data="home:toggle"),
+        ],
+    ]
+
+
+def _help_text() -> str:
+    return ab.texts.HELP.format(destinations=ab.DESTINATIONS_BTN)
+
+
+def _status_report_text() -> str:
+    stats = ab.db.get_today_stats()
+
+    supplier_lines = []
+    for s in stats["supplier_breakdown"]:
+        handle = ab._esc_md(ab._pretty_source(s.get("channel_username"), s.get("supplier_display_name")))
+        supplier_lines.append(
+            ab.texts.STATUS_SUPPLIER_LINE.format(
+                name=handle,
+                processed=s['processed'],
+                published=s['published'],
+                skipped=s['skipped'],
+            )
+        )
+    if not supplier_lines:
+        supplier_lines = [ab.texts.STATUS_NONE]
+    supplier_text = "\n\n".join(supplier_lines)
+
+    reason_lines = [ab.texts.STATUS_REASON_LINE.format(reason=r, count=c) for r, c in stats["skip_reasons"].items()]
+    if not reason_lines:
+        reason_lines = [ab.texts.STATUS_NONE]
+    reason_text = "\n\n".join(reason_lines)
+
+    curr_dest = ab.get_dest_channel()
+    main_channel_info = f"• Main Channel: `{curr_dest}`\n" if curr_dest else ""
+
+    msg = (
+        ab.texts.STATUS_HEADER
+        + main_channel_info
+        + ab.texts.STATUS_TOTALS.format(
+            active=stats['active_suppliers'],
+            processed=stats['total_processed'],
+            published=stats['published'],
+            pending=stats['pending'],
+            skipped=stats['total_skipped'],
+        )
+        + ab.texts.STATUS_BY_SUPPLIER.format(suppliers=supplier_text)
+        + ab.texts.STATUS_BY_REASON.format(reasons=reason_text)
+    )
+    if ab.db.is_paused():
+        msg = ab.texts.STATUS_PAUSED_BANNER + msg
+    if ab.db.get_setting("user_client_premium") == "0":
+        msg = "⚠️ *User Client is not Telegram Premium* — custom-emoji headers and flags may not render.\n\n" + msg
+    return msg
