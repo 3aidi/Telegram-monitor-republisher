@@ -1,0 +1,16 @@
+# systemd unit example: copy to /etc/systemd/system/litestream.service
+# then: sudo systemctl daemon-reload && sudo systemctl enable --now litestream
+[Unit]
+Description=Litestream SQLite replication (telegram monitor)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/litestream replicate -config /etc/litestream.yml
+Restart=always
+RestartSec=5
+User=ubuntu
+
+[Install]
+WantedBy=multi-user.target

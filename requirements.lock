@@ -16,6 +16,7 @@ pillow==13.0.0
 pyaes==1.6.1
 pyasn1==0.6.5
 pydantic==2.14.4
+pydantic-settings==2.16.4
 pydantic_core==2.50.5
 python-dotenv==1.2.4
 qrcode==8.3.1

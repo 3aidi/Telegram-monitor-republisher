@@ -821,6 +821,9 @@ async def main() -> None:
     )
     retention_task = asyncio.create_task(retention_worker(stop_event))
     backup_task = asyncio.create_task(backup_worker(stop_event))
+    from services.healthcheck import healthcheck_worker
+
+    ping_task = asyncio.create_task(healthcheck_worker(stop_event))
     health_task = None
     resolve_task = None
     rephrase_task = None
@@ -874,6 +877,7 @@ async def main() -> None:
         forward_task.cancel()
         retention_task.cancel()
         backup_task.cancel()
+        ping_task.cancel()
         for task in (health_task, resolve_task, rephrase_task):
             if task is not None:
                 task.cancel()
