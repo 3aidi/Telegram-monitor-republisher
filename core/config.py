@@ -43,6 +43,16 @@ if BaseSettings is not None:
         groq_timeout: float = Field(default=15.0, alias="GROQ_TIMEOUT")
         groq_max_retries: int = Field(default=3, alias="GROQ_MAX_RETRIES")
         groq_max_concurrency: int = Field(default=2, alias="GROQ_MAX_CONCURRENCY")
+        gemini_api_key: SecretStr = Field(
+            default=SecretStr(""), alias="GEMINI_API_KEY"
+        )
+        gemini_model: str = Field(
+            default="gemini-3.5-flash-lite", alias="GEMINI_MODEL"
+        )
+        gemini_timeout: float = Field(default=20.0, alias="GEMINI_TIMEOUT")
+        gemini_cooldown_seconds: float = Field(
+            default=60.0, alias="GEMINI_COOLDOWN_SECONDS"
+        )
         openrouter_api_key: SecretStr = Field(
             default=SecretStr(""), alias="OPENROUTER_API_KEY"
         )
