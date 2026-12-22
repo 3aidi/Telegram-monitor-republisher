@@ -530,7 +530,7 @@ async def _create_completion(prompt: str, json_mode: bool):
         "include_reasoning": False,
     }
     if json_mode:
-        kwargs["response_format"] = {"type": "json_object"}
+        kwargs["response_format"] = _structured_response_format()
     try:
         async with _concurrency_semaphore():
             response = await asyncio.wait_for(
@@ -605,7 +605,10 @@ async def _create_openrouter_completion(prompt: str, json_mode: bool):
         "max_tokens": _max_tokens,
     }
     if json_mode:
-        payload["response_format"] = {"type": "json_object"}
+        payload["response_format"] = _structured_response_format()
+        # Without require_parameters OpenRouter may route to an endpoint
+        # that silently ignores the schema.
+        payload["provider"] = {"require_parameters": True}
     try:
         async with _concurrency_semaphore():
             async with httpx.AsyncClient(timeout=_openrouter_timeout + 5) as client:
@@ -698,6 +701,50 @@ class AIListingPayload(BaseModel):
             if not isinstance(item, str) or len(item) > 500:
                 raise ValueError("Content items must be strings under 500 chars")
         return v
+
+
+def _structured_response_format() -> dict:
+    """Strict JSON-schema response_format for Groq/OpenRouter.
+
+    Derived from AIListingPayload so the wire schema can never drift from
+    the validator. Strict mode requires every property listed as required
+    and additionalProperties=false; nullable fields stay nullable.
+    """
+    schema = AIListingPayload.model_json_schema()
+
+    def _strip(node):
+        # Constrained decoding accepts a JSON-schema subset; drop annotation
+        # and constraint keys it may reject (validator still enforces them).
+        if isinstance(node, dict):
+            return {
+                k: _strip(v)
+                for k, v in node.items()
+                if k
+                not in (
+                    "title",
+                    "description",
+                    "default",
+                    "maxLength",
+                    "maxItems",
+                    "minimum",
+                    "exclusiveMinimum",
+                )
+            }
+        if isinstance(node, list):
+            return [_strip(v) for v in node]
+        return node
+
+    schema = _strip(schema)
+    schema["additionalProperties"] = False
+    schema["required"] = list(schema.get("properties", {}).keys())
+    return {
+        "type": "json_schema",
+        "json_schema": {
+            "name": "ai_listing_analysis",
+            "strict": True,
+            "schema": schema,
+        },
+    }
 
 
 def validate_ai_schema(data: Any) -> bool:

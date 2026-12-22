@@ -1,0 +1,16 @@
+# Litestream: continuous off-box replication of the SQLite database.
+# Copy to /etc/litestream.yml on the AWS box, fill the placeholders,
+# chmod 600 it (it holds storage keys). NEVER commit the filled copy.
+# Full steps: docs/BACKUP_RUNBOOK.md
+dbs:
+  - path: /home/ubuntu/Telegram-monitor-republisher/monitor.db
+    replicas:
+      - type: s3
+        bucket: YOUR_BUCKET_NAME
+        path: telegram-monitor/monitor.db
+        region: YOUR_REGION
+        access-key-id: YOUR_ACCESS_KEY_ID
+        secret-access-key: YOUR_SECRET_ACCESS_KEY
+        # Keep a week of point-in-time history.
+        retention: 168h
+        snapshot-interval: 24h
