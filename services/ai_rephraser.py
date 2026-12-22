@@ -31,6 +31,18 @@ _api_key: Optional[str] = None
 _model_resolution_failed = False
 _semaphore = None
 
+# Provider chain: Groq primary -> Gemini fallback -> OpenRouter :free last.
+# A/B test (30 listings): Gemini matched Groq accuracy but was slower and
+# hit 503s, so it is a safety net only, never the primary path.
+GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+_gemini_api_key: Optional[str] = None
+_gemini_model: str = "gemini-3.5-flash-lite"
+_gemini_timeout: float = 20.0
+_gemini_cooldown_seconds: float = 60.0
+_gemini_next_attempt_ts: float = 0.0
+_provider_stats = {"groq": [0,0], "gemini": [0,0], "openrouter": [0,0]}  # [served, failed]
+AI_USER_AGENT = "tele-monitor/1.0"
+
 # OpenRouter :free fallback — a zero-cost safety net for when Groq rate-limits,
 # times out, or rejects model JSON. Free model IDs rotate frequently; override
 # OPENROUTER_MODEL in .env if a specific free model disappears.
@@ -57,6 +69,7 @@ def _reload_env_config() -> None:
     global _max_tokens, _timeout, _max_retries, _max_concurrency
     global _openrouter_api_key, _openrouter_model, _openrouter_timeout
     global _openrouter_cooldown_seconds, _ai_cache_ttl_hours
+    global _gemini_api_key, _gemini_model, _gemini_timeout, _gemini_cooldown_seconds
 
     _model_name = os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b").strip() or "openai/gpt-oss-120b"
     raw_temp = get_float_env("GROQ_TEMPERATURE", 0.1)
@@ -81,6 +94,10 @@ def _reload_env_config() -> None:
     _openrouter_timeout = get_float_env("OPENROUTER_TIMEOUT", 15)
     _openrouter_cooldown_seconds = get_float_env("OPENROUTER_COOLDOWN_SECONDS", 60)
     _ai_cache_ttl_hours = get_float_env("AI_CACHE_TTL_HOURS", 48)
+    _gemini_api_key = (os.environ.get("GEMINI_API_KEY") or "").strip() or None
+    _gemini_model = (os.environ.get("GEMINI_MODEL") or "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
+    _gemini_timeout = get_float_env("GEMINI_TIMEOUT", 20)
+    _gemini_cooldown_seconds = get_float_env("GEMINI_COOLDOWN_SECONDS", 60)
 
 
 _reload_env_config()
@@ -286,9 +303,10 @@ def init_groq(api_key: Optional[str] = None) -> bool:
     them too early silently ignored GROQ_TEMPERATURE/GROQ_MODEL/... from .env.
     """
     global _client, _api_key, _semaphore
-    global _openrouter_next_attempt_ts, _model_resolution_failed
+    global _openrouter_next_attempt_ts, _gemini_next_attempt_ts, _model_resolution_failed
     _reload_env_config()
     _openrouter_next_attempt_ts = 0.0
+    _gemini_next_attempt_ts = 0.0
     _api_key = api_key or os.environ.get("GROQ_API_KEY", "")
     if not _api_key:
         logger.warning("GROQ_API_KEY not set — AI rephrasing disabled, using fallback.")
@@ -300,14 +318,16 @@ def init_groq(api_key: Optional[str] = None) -> bool:
             api_key=_api_key,
             timeout=_timeout,
             max_retries=_max_retries,
+            default_headers={"User-Agent": AI_USER_AGENT},
         )
         _semaphore = asyncio.Semaphore(_max_concurrency)
         logger.info(
             "Groq AI initialized (model: %s, temperature: %s, max_tokens: %d, "
             "timeout: %ss, max_retries: %d, max_concurrency: %d, "
-            "openrouter_fallback: %s, ai_cache_ttl_hours: %s).",
+            "gemini_fallback: %s, openrouter_fallback: %s, ai_cache_ttl_hours: %s).",
             _model_name, _temperature, _max_tokens, _timeout, _max_retries,
             _max_concurrency,
+            "enabled" if _gemini_api_key else "off",
             "enabled" if _openrouter_api_key else "off",
             _ai_cache_ttl_hours,
         )
@@ -463,17 +483,25 @@ async def analyze_message(raw_text: str) -> Optional[dict]:
         except BadRequestJSONError:
             logger.info("JSON-mode validation failed; retrying analysis without strict JSON.")
             response = await _create_completion(prompt, json_mode=False)
-        if not response or not response.choices or not response.choices[0].message:
-            logger.warning("AI analysis returned empty response.")
-            return None
-        content = (response.choices[0].message.content or "").strip()
-        if not content:
-            logger.warning("AI analysis returned empty content.")
-            return None
-        raw_obj = _find_json_object(content)
+        content = ""
+        if response and response.choices and response.choices[0].message:
+            content = (response.choices[0].message.content or "").strip()
+        raw_obj = _find_json_object(content) if content else None
         if raw_obj is None or not validate_ai_schema(raw_obj):
-            logger.warning("AI analysis returned schema violation: %.120s", content)
-            return None
+            logger.warning(
+                "AI analysis empty/schema violation; trying fallbacks: %.120s",
+                content)
+            if getattr(response, "model", None) in (_gemini_model, _openrouter_model):
+                return None  # already a fallback result; do not loop providers
+            fallback = await _fallback_completion(prompt)
+            if fallback is None:
+                return None
+            content = (fallback.choices[0].message.content or "").strip()
+            raw_obj = _find_json_object(content)
+            if raw_obj is None or not validate_ai_schema(raw_obj):
+                logger.warning("Fallback AI schema violation: %.120s", content)
+                return None
+            response = fallback
         result = _parse_analysis_json(content)
         if result is None:
             logger.warning("AI analysis returned unparseable JSON: %.120s", content)
@@ -495,7 +523,7 @@ async def analyze_message(raw_text: str) -> Optional[dict]:
         logger.warning("AI analysis timed out (%ss).", _timeout)
         return None
     except RATE_LIMIT_ERROR:
-        logger.warning("AI analysis rate-limited (OpenRouter fallback exhausted); returning None.")
+        logger.warning("AI analysis rate-limited (all fallbacks exhausted); returning None.")
         return None
     except Exception:
         logger.exception("AI analysis failed.")
@@ -516,8 +544,8 @@ async def _create_completion(prompt: str, json_mode: bool):
     re-raised so the caller's existing retry paths stay intact.
     """
     if _model_resolution_failed:
-        logger.info("Groq model resolution failed; trying OpenRouter fallback.")
-        fallback = await _create_openrouter_completion(prompt, json_mode=False)
+        logger.info("Groq model resolution failed; trying fallbacks.")
+        fallback = await _fallback_completion(prompt)
         if fallback is not None:
             return fallback
         return None
@@ -539,21 +567,21 @@ async def _create_completion(prompt: str, json_mode: bool):
             )
     except _json_validation_error_type() as exc:
         if json_mode and _looks_like_json_validation_error(exc):
-            logger.info("Groq JSON validation failed; trying OpenRouter :free fallback.")
-            fallback = await _create_openrouter_completion(prompt, json_mode=False)
+            logger.info("Groq JSON validation failed; trying fallbacks.")
+            fallback = await _fallback_completion(prompt)
             if fallback is not None:
                 return fallback
             raise BadRequestJSONError(str(exc)) from exc
         raise
     except RATE_LIMIT_ERROR:
-        logger.warning("Groq rate-limited; trying OpenRouter :free fallback.")
-        fallback = await _create_openrouter_completion(prompt, json_mode=False)
+        logger.warning("Groq rate-limited; trying fallbacks.")
+        fallback = await _fallback_completion(prompt)
         if fallback is not None:
             return fallback
         raise
     except asyncio.TimeoutError:
-        logger.warning("Groq timed out; trying OpenRouter :free fallback.")
-        fallback = await _create_openrouter_completion(prompt, json_mode=False)
+        logger.warning("Groq timed out; trying fallbacks.")
+        fallback = await _fallback_completion(prompt)
         if fallback is not None:
             return fallback
         raise
@@ -571,16 +599,47 @@ async def _create_completion(prompt: str, json_mode: bool):
                         )
                 except Exception as inner_exc:
                     logger.warning("Retry with auto-switched model '%s' failed: %s", _model_name, inner_exc)
-        logger.warning("Groq API error (%s); trying OpenRouter fallback.", exc)
-        fallback = await _create_openrouter_completion(prompt, json_mode=False)
+        logger.warning("Groq API error (%s); trying fallbacks.", exc)
+        fallback = await _fallback_completion(prompt)
         if fallback is not None:
             return fallback
         raise
+    _provider_stats["groq"][0] += 1
+    logger.info("AI served by groq (%s). stats=%s", _model_name, _provider_stats)
     return response
 
 
-async def _create_openrouter_completion(prompt: str, json_mode: bool):
-    """One-shot OpenRouter :free completion (OpenAI-shaped response).
+async def _fallback_completion(prompt: str):
+    """Gemini first, then OpenRouter. None when both unavailable/fail."""
+    for name, fn in (("gemini", _create_gemini_completion),
+                     ("openrouter", _create_openrouter_completion)):
+        result = await fn(prompt)
+        if result is not None:
+            _provider_stats[name][0] += 1
+            logger.info("AI served by %s. stats=%s", name, _provider_stats)
+            return result
+        _provider_stats[name][1] += 1
+    return None
+
+
+async def _create_gemini_completion(prompt: str):
+    return await _create_http_completion(
+        "gemini", GEMINI_BASE_URL, _gemini_api_key, _gemini_model,
+        _gemini_timeout, _gemini_cooldown_seconds,
+        "_gemini_next_attempt_ts", prompt, json_mode=True)
+
+
+async def _create_openrouter_completion(prompt: str, json_mode: bool = False):
+    return await _create_http_completion(
+        "openrouter", OPENROUTER_BASE_URL, _openrouter_api_key,
+        _openrouter_model, _openrouter_timeout,
+        _openrouter_cooldown_seconds, "_openrouter_next_attempt_ts",
+        prompt, json_mode=json_mode)
+
+
+async def _create_http_completion(name, url, api_key, model, timeout,
+                                  cooldown, ts_attr, prompt, json_mode):
+    """One-shot OpenAI-shaped HTTP completion for a fallback provider.
 
     Returns an object that spoofs ChatCompletion.choices[0].message.content,
     or None when the fallback is not configured or fails. Best-effort safety
@@ -588,18 +647,16 @@ async def _create_openrouter_completion(prompt: str, json_mode: bool):
     semaphore, never retried itself, and backs off for a cooldown after any
     failure so a sustained Groq outage can't burn the free daily quota.
     """
-    if httpx is None or not _openrouter_api_key:
+    if httpx is None or not api_key:
         return None
-    global _openrouter_next_attempt_ts
     now = time.monotonic()
-    if _openrouter_next_attempt_ts and now < _openrouter_next_attempt_ts:
-        logger.warning(
-            "OpenRouter fallback in cooldown (%.0fs left); skipping.",
-            _openrouter_next_attempt_ts - now,
-        )
+    next_ts = globals()[ts_attr]
+    if next_ts and now < next_ts:
+        logger.warning("%s fallback in cooldown (%.0fs left); skipping.",
+                       name, next_ts - now)
         return None
     payload = {
-        "model": _openrouter_model,
+        "model": model,
         "messages": [{"role": "user", "content": prompt}],
         "temperature": _temperature,
         "max_tokens": _max_tokens,
@@ -608,44 +665,43 @@ async def _create_openrouter_completion(prompt: str, json_mode: bool):
         payload["response_format"] = _structured_response_format()
         # Without require_parameters OpenRouter may route to an endpoint
         # that silently ignores the schema.
-        payload["provider"] = {"require_parameters": True}
+        if name == "openrouter":
+            payload["provider"] = {"require_parameters": True}
     try:
         async with _concurrency_semaphore():
-            async with httpx.AsyncClient(timeout=_openrouter_timeout + 5) as client:
+            async with httpx.AsyncClient(timeout=timeout + 5) as client:
                 resp = await client.post(
-                    OPENROUTER_BASE_URL,
+                    url,
                     headers={
-                        "Authorization": f"Bearer {_openrouter_api_key}",
+                        "Authorization": f"Bearer {api_key}",
                         "Content-Type": "application/json",
+                        "User-Agent": AI_USER_AGENT,
                     },
                     json=payload,
                 )
     except asyncio.CancelledError:
         raise
     except Exception:
-        _openrouter_next_attempt_ts = time.monotonic() + _openrouter_cooldown_seconds
-        logger.exception(
-            "OpenRouter fallback request failed; cooling down %ss.",
-            _openrouter_cooldown_seconds,
-        )
+        globals()[ts_attr] = time.monotonic() + cooldown
+        logger.exception("%s fallback request failed; cooling down %ss.",
+                         name, cooldown)
         return None
     adapted = None
     if resp.status_code != 200:
-        logger.warning(
-            "OpenRouter fallback returned %s: %.200s", resp.status_code, resp.text
-        )
+        logger.warning("%s fallback returned %s: %.200s",
+                       name, resp.status_code, resp.text)
     else:
-        adapted = _adapt_openrouter_response(resp.json())
+        adapted = _adapt_openrouter_response(resp.json(), model)
         if adapted is None:
-            logger.warning("OpenRouter fallback returned a malformed response.")
+            logger.warning("%s fallback returned a malformed response.", name)
     if adapted is None:
-        _openrouter_next_attempt_ts = time.monotonic() + _openrouter_cooldown_seconds
+        globals()[ts_attr] = time.monotonic() + cooldown
         return None
-    _openrouter_next_attempt_ts = 0.0  # success clears the cooldown
+    globals()[ts_attr] = 0.0  # success clears the cooldown
     return adapted
 
 
-def _adapt_openrouter_response(data) -> Optional[types.SimpleNamespace]:
+def _adapt_openrouter_response(data, model=None) -> Optional[types.SimpleNamespace]:
     """Spoof the ChatCompletion shape used downstream (choices[0].message.content)."""
     if not isinstance(data, dict):
         return None
@@ -656,7 +712,7 @@ def _adapt_openrouter_response(data) -> Optional[types.SimpleNamespace]:
     if not content or not str(content).strip():
         return None
     adapted = types.SimpleNamespace()
-    adapted.model = _openrouter_model
+    adapted.model = model or _openrouter_model
     adapted.choices = [
         types.SimpleNamespace(message=types.SimpleNamespace(content=str(content)))
     ]
