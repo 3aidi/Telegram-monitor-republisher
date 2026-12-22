@@ -11,8 +11,7 @@ import unicodedata
 from typing import List, Optional, Tuple
 import emoji
 
-import countries
-
+import domain.countries as countries
 # ---------------------------------------------------------------------------
 # Fixed custom-emoji document IDs (hardcoded, never fetched at runtime).
 # Countries use the centralized mapping in countries.COUNTRY_EMOJI.
@@ -377,7 +376,7 @@ def _asleep_footer_line() -> Optional[str]:
     skipped instead of side-effecting a new ``monitor.db`` file.
     """
     try:
-        import db
+        import storage.db as db
     except Exception:
         return None
     if not os.path.exists(db.DEFAULT_DB_PATH):

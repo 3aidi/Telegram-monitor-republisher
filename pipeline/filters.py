@@ -12,8 +12,7 @@ import re
 import unicodedata
 from typing import Optional, Set
 import emoji
-import db
-
+import storage.db as db
 logger = logging.getLogger("filters")
 
 # Named skip reasons produced by this module's filters.

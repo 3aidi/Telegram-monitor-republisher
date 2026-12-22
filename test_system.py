@@ -11,12 +11,12 @@ from unittest import mock
 
 import emoji
 
-import ai_rephraser
-import countries
-import db
-import filters
-import parser
-import publish_guard
+import services.ai_rephraser as ai_rephraser
+import domain.countries as countries
+import storage.db as db
+import pipeline.filters as filters
+import pipeline.parser as parser
+import services.publish_guard as publish_guard
 from telethon.errors import ChatWriteForbiddenError, FloodWaitError
 
 
@@ -1745,7 +1745,8 @@ class TestMonitorSystem(unittest.TestCase):
         """Manual Approve must never be refused by the pause switch."""
         import inspect
         import admin_bot
-        handlers = inspect.getsource(admin_bot.setup_admin_handlers)
+        from admin.callbacks import listings as _cb_listings
+        handlers = inspect.getsource(admin_bot.setup_admin_handlers) + inspect.getsource(_cb_listings)
         # The old paused-refusal ("resume first, then approve again") is gone.
         self.assertNotIn("to resume, then approve again", handlers)
         # And the approve flow still publishes immediately when the status allows.
@@ -3399,7 +3400,7 @@ class TestDestinationsForwarding(unittest.TestCase):
         to push the old failures out of it before the destination stops being
         reported as broken.
         """
-        from db import DESTINATION_HEALTH_WINDOW
+        from storage.db import DESTINATION_HEALTH_WINDOW
 
         dest = db.add_destination("@recovered", "Recovered", db_path=self.db_path)
         for _ in range(DESTINATION_HEALTH_WINDOW + 10):
@@ -3445,7 +3446,7 @@ class TestDestinationsForwarding(unittest.TestCase):
         destinations dead after 8 throttled attempts; every later post then
         re-queued the same doomed row.
         """
-        from db import FORWARD_MAX_RETRIES
+        from storage.db import FORWARD_MAX_RETRIES
 
         dest = db.add_destination("@throttled", "Throttled", db_path=self.db_path)
         fwd_id = self._attempt(dest, "pending")
@@ -4156,10 +4157,18 @@ class TestDestinationsForwarding(unittest.TestCase):
         import admin_bot as admin_mod
         import main as main_mod
 
-        with open(main_mod.__file__, encoding="utf-8") as f_main:
+        # Publish path lives in pipeline/publish.py after the refactor.
+        import os as _os2
+        with open(_os2.path.join(_os2.path.dirname(main_mod.__file__), "pipeline", "publish.py"), encoding="utf-8") as f_main:
             src_main = f_main.read()
         with open(admin_mod.__file__, encoding="utf-8") as f_admin:
             src_admin = f_admin.read()
+        # Callback handlers live in admin/callbacks/ after the refactor.
+        import glob as _glob
+        import os as _os
+        for _cb_path in sorted(_glob.glob(_os.path.join(_os.path.dirname(admin_mod.__file__), "admin", "**", "*.py"), recursive=True)):
+            with open(_cb_path, encoding="utf-8") as _f_cb:
+                src_admin += _f_cb.read()
 
         self.assertEqual(
             src_main.count("queue_forwarding"),
@@ -4184,8 +4193,8 @@ class TestDestinationsForwarding(unittest.TestCase):
         message, so the router must match this text character-for-character)."""
         import admin_bot as admin_mod
 
-        with mock.patch("db.is_paused", return_value=False), \
-             mock.patch("db.is_buyer_asleep", return_value=False):
+        with mock.patch("storage.db.is_paused", return_value=False), \
+             mock.patch("storage.db.is_buyer_asleep", return_value=False):
             labels = [b.button.text for row in admin_mod._home_keyboard() for b in row]
         self.assertIn("📥 Destinations", labels)
 
@@ -4199,8 +4208,8 @@ class TestDestinationsForwarding(unittest.TestCase):
 
         import admin_bot as admin_mod
 
-        with mock.patch("db.is_paused", return_value=False), \
-             mock.patch("db.is_buyer_asleep", return_value=False):
+        with mock.patch("storage.db.is_paused", return_value=False), \
+             mock.patch("storage.db.is_buyer_asleep", return_value=False):
             labels = [b.button.text for row in admin_mod._home_keyboard() for b in row]
 
         for text in (
@@ -6683,8 +6692,7 @@ class MainChannelConfigTests(unittest.TestCase):
     def test_sold_workflow_replies_main_and_deletes_forwards(self):
         """Marking a post sold replies SOLD OUT to main channel and deletes forwarded copies."""
         import admin_bot
-        import db
-
+        import storage.db as db
         sid = db.add_supplier("@sold_src", channel_id=-100911, db_path=self._test_db)
         post_num = db.next_post_number(db_path=self._test_db)
         lid = db.insert_listing(
@@ -6751,7 +6759,7 @@ class MainChannelConfigTests(unittest.TestCase):
             # 4. Confirmation sent
             self.assertTrue(any("marked as SOLD" in r for r in ev.replies))
 
-            import texts
+            import core.texts as texts
             self.assertEqual(texts.format_sold_reply(100, "Binance"), "STOP Binance (post #100) Already Got")
             self.assertEqual(texts.format_sold_reply(100, None), "STOP post #100 Already Got")
             self.assertEqual(texts.format_sold_reply(100, ""), "STOP post #100 Already Got")
@@ -7127,8 +7135,7 @@ class MainChannelConfigTests(unittest.TestCase):
     def test_sold_callback_dispatches_correctly(self):
         """Callback 'sold:<id>' and 'sold_info:<id>' must NOT trigger 'Unknown action'."""
         import admin_bot
-        import texts
-
+        import core.texts as texts
         class FakeBot:
             def __init__(self):
                 self.handlers = []
@@ -7210,8 +7217,8 @@ class MainChannelConfigTests(unittest.TestCase):
                 self.deleted = True
 
         # Mock get_destination_health to return 1 dead destination
-        with mock.patch("db.get_destination_health", return_value=[{"id": 42, "chat_id": "-100999888", "is_dead": True}]):
-            with mock.patch("db.delete_destination", return_value=True):
+        with mock.patch("storage.db.get_destination_health", return_value=[{"id": 42, "chat_id": "-100999888", "is_dead": True}]):
+            with mock.patch("storage.db.delete_destination", return_value=True):
                 asyncio.run(callback_handler(MockEvent()))
 
         self.assertEqual(len(fake_fwd.left_dialogs), 1)
@@ -8119,7 +8126,7 @@ class TestHardenTasks(unittest.TestCase):
             "content": ["Spotify Premium account", "1 year warranty $15"],
             "blocked": False,
         }
-        with patch("ai_rephraser.analyze_message", AsyncMock(return_value=mock_analysis)):
+        with patch("services.ai_rephraser.analyze_message", AsyncMock(return_value=mock_analysis)):
             asyncio.run(self.main_mod.process_edited_message(MockTeleClient(), MockEvent(), MockBotClient()))
         audits = db.get_audit_logs(limit=10, db_path=self._test_db)
         self.assertTrue(any(a["action"] == "edited_destination" for a in audits))
@@ -8168,7 +8175,7 @@ class TestHardenTasks(unittest.TestCase):
             "content": ["Disney Plus account", "1 year warranty $25"],
             "blocked": False,
         }
-        with patch("ai_rephraser.analyze_message", AsyncMock(return_value=mock_analysis)):
+        with patch("services.ai_rephraser.analyze_message", AsyncMock(return_value=mock_analysis)):
             asyncio.run(self.main_mod.process_edited_message(MockTeleClient(), MockEvent(), MockBotClient()))
         audits = db.get_audit_logs(limit=10, db_path=self._test_db)
         self.assertTrue(any(a["action"] == "edit_destination_failed" for a in audits))

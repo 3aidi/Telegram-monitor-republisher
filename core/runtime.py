@@ -253,9 +253,12 @@ _SECRET_REDACT_RE = re.compile(
 )
 
 
+_PHONE_REDACT_RE = re.compile(r"\+\d(?:[\s-]?\d){9,14}\b|\b0\d(?:[\s-]?\d){9,10}\b")
+
+
 def redact_secrets(text: str) -> str:
     """Redact credentials, bearer tokens, bot tokens, and API keys from log text."""
-    return _SECRET_REDACT_RE.sub(r"\1\2[REDACTED]", text)
+    return _PHONE_REDACT_RE.sub("[PHONE]", _SECRET_REDACT_RE.sub(r"\1\2[REDACTED]", text))
 
 
 class SecretRedactingFilter(logging.Filter):
@@ -264,7 +267,7 @@ class SecretRedactingFilter(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
         try:
             rendered = record.getMessage()
-            if _SECRET_REDACT_RE.search(rendered):
+            if _SECRET_REDACT_RE.search(rendered) or _PHONE_REDACT_RE.search(rendered):
                 record.msg = redact_secrets(rendered)
                 record.args = ()
         except Exception:

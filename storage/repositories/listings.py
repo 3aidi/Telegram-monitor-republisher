@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 
 from .base import db_session, _SOURCE_HWM_PREFIX
+from core.config import get_float_env, get_int_env
 
 # ---------------------------------------------------------------------------
 # Fingerprinting (canonical, shared between store + dedup lookup)
@@ -23,12 +24,12 @@ _RECEIVED_DEDUP_MINUTES = 30
 # rejection is a judgement call about ONE post, not a standing statement that
 # the content is worthless for a whole day. Overridable via the environment so
 # it can be tuned without a code change; main.py owns the live value.
-_REJECT_MEMORY_MINUTES = int(os.environ.get("REJECT_MEMORY_MINUTES", "180") or 180)
+_REJECT_MEMORY_MINUTES = get_int_env("REJECT_MEMORY_MINUTES", 180)
 
 # PENDING-MAX-AGE: Maximum lifetime for pending approval / review listings (in hours).
 # Listings older than this threshold are auto-expired to 'skipped_expired' so they
 # do not linger in the review queue indefinitely.
-PENDING_MAX_AGE_HOURS: float = float(os.environ.get("PENDING_MAX_AGE_HOURS", "4") or 4)
+PENDING_MAX_AGE_HOURS: float = get_float_env("PENDING_MAX_AGE_HOURS", 4)
 
 # QUARANTINE: statuses that represent a listing the system is actively holding
 # or has decided about. A held listing blocks nothing on its own — only the
