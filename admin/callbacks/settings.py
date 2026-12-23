@@ -21,7 +21,7 @@ async def handle(bot, event, data_str):
         text = ab._sources_menu_text(suppliers)
         if not suppliers:
             text += ab.texts.SOURCE_ADD_PROMPT_PLAIN
-        await ab._message_delete_send(event, text, buttons=ab._sources_buttons(suppliers), parse_mode=None)
+        await ab._message_delete_send(event, text, buttons=ab._sources_buttons(suppliers), parse_mode=None, rich_html=ab._sources_rich(suppliers))
         return True
 
     if data_str == "menu:destinations":
@@ -29,7 +29,8 @@ async def handle(bot, event, data_str):
         destinations = await ab.db.run_async(ab.db.get_destination_health)
         text = ab._destinations_menu_text(destinations)
         await ab._message_delete_send(
-            event, text, buttons=ab._destinations_buttons(destinations), parse_mode="markdown"
+            event, text, buttons=ab._destinations_buttons(destinations), parse_mode="markdown",
+            rich_html=ab._destinations_rich(destinations),
         )
         return True
 
@@ -40,7 +41,8 @@ async def handle(bot, event, data_str):
 
     if data_str == "menu:status":
         await ab._message_delete_send(
-            event, ab._status_report_text(), buttons=ab._status_buttons(), parse_mode="html"
+            event, ab._status_report_text(), buttons=ab._status_buttons(), parse_mode="html",
+            rich_html=ab._status_rich(),
         )
         return True
 
@@ -72,6 +74,7 @@ async def handle(bot, event, data_str):
             text,
             buttons=ab._headers_buttons(headers),
             formatting_entities=entities,
+            rich_html=ab._headers_rich(headers),
         )
         return True
 
@@ -104,6 +107,7 @@ async def handle(bot, event, data_str):
             text,
             buttons=ab._headers_buttons(headers, custom_emoji_enabled=enabled),
             formatting_entities=entities,
+            rich_html=ab._headers_rich(headers, custom_emoji_enabled=enabled),
         )
         return True
 
@@ -175,6 +179,7 @@ async def handle(bot, event, data_str):
             text,
             buttons=buttons,
             formatting_entities=entities,
+            rich_html=ab._headers_rich(headers),
         )
         return True
 
@@ -197,6 +202,7 @@ async def handle(bot, event, data_str):
             text,
             buttons=ab._headers_buttons(headers),
             formatting_entities=entities,
+            rich_html=ab._headers_rich(headers),
         )
         return True
 
@@ -230,8 +236,9 @@ async def handle(bot, event, data_str):
                     buttons=ab._home_button_row(),
                 )
                 return True
-            text, buttons = ab._skipped_digest(skips, 0, ab.db.count_skipped_listings())
-            await ab._message_delete_send(event, text, buttons=buttons, parse_mode="markdown")
+            total = ab.db.count_skipped_listings()
+            text, buttons = ab._skipped_digest(skips, 0, total)
+            await ab._message_delete_send(event, text, buttons=buttons, parse_mode="markdown", rich_html=ab._skipped_rich(skips, 0, total))
             return True
         if home_action == "published":
             rows = ab.db.get_published_listings(limit=ab._PAGE_SIZE, offset=0)
@@ -242,8 +249,9 @@ async def handle(bot, event, data_str):
                     buttons=ab._home_button_row(),
                 )
                 return True
-            text, buttons = ab._published_digest(rows, 0, ab.db.count_published_listings())
-            await ab._message_delete_send(event, text, buttons=buttons, parse_mode="markdown")
+            total = ab.db.count_published_listings()
+            text, buttons = ab._published_digest(rows, 0, total)
+            await ab._message_delete_send(event, text, buttons=buttons, parse_mode="markdown", rich_html=ab._published_rich(rows, 0, total))
             return True
         await event.answer()
         return True

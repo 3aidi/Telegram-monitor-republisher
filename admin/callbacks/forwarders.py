@@ -14,7 +14,7 @@ async def handle(bot, event, data_str):
     if data_str == "forwarders:view":
         await event.answer()
         text, buttons = await ab._forwarders_menu_payload()
-        await ab._message_delete_send(event, text, buttons=buttons, parse_mode="html")
+        await ab._message_delete_send(event, text, buttons=buttons, parse_mode="html", rich_html=await ab._forwarders_rich())
         return True
 
     # Variant A remove picker: "fwdremove" opens it, "fwdremove:page:<n>"

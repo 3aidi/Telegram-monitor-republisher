@@ -48,18 +48,12 @@ def register(bot, check_admin):
             return
         suppliers = ab.db.list_suppliers(active_only=False)
         text = ab._sources_menu_text(suppliers)
-        if suppliers:
-            await event.reply(
-                text,
-                buttons=ab._sources_buttons(suppliers),
-                parse_mode=None,
-            )
-        else:
-            await event.reply(
-                text + "\nTap ➕ Add Source to configure your first one.",
-                buttons=ab._sources_buttons(suppliers),
-                parse_mode=None,
-            )
+        if not suppliers:
+            text += "\nTap ➕ Add Source to configure your first one."
+        await ab._reply_rich_or_text(
+            event, ab._sources_rich(suppliers), text,
+            buttons=ab._sources_buttons(suppliers), parse_mode=None,
+        )
 
     @bot.on(events.NewMessage(pattern=ab.HEADERS_ROUTE_RE))
     async def handle_headers(event):
@@ -67,17 +61,10 @@ def register(bot, check_admin):
             return
         headers = ab.db.list_headers()
         text, entities = ab._headers_menu_payload(headers)
-        buttons = ab._headers_buttons(headers)
-        if entities:
-            try:
-                await event.reply(text, buttons=buttons, formatting_entities=entities)
-                return
-            except Exception:
-                pass
-        await event.reply(
-            text,
-            buttons=buttons,
-            parse_mode="markdown",
+        await ab._reply_rich_or_text(
+            event, ab._headers_rich(headers), text,
+            buttons=ab._headers_buttons(headers), parse_mode="markdown",
+            formatting_entities=entities or None,
         )
 
     @bot.on(events.NewMessage(pattern=r"^(?:/pause|/resume|⏸ All Stop|▶ All Start|🟡 Pause|⏸ Pause|▶ Resume)$"))
@@ -164,10 +151,10 @@ def register(bot, check_admin):
         if not await check_admin(event):
             return
         destinations = await ab.db.run_async(ab.db.get_destination_health)
-        await event.reply(
+        await ab._reply_rich_or_text(
+            event, ab._destinations_rich(destinations),
             ab._destinations_menu_text(destinations),
-            buttons=ab._destinations_buttons(destinations),
-            parse_mode="markdown",
+            buttons=ab._destinations_buttons(destinations), parse_mode="markdown",
         )
 
     @bot.on(events.NewMessage(pattern=r"^/syncdestinations\b"))
@@ -204,7 +191,9 @@ def register(bot, check_admin):
         if not await check_admin(event):
             return
         text, buttons = await ab._forwarders_menu_payload()
-        await event.reply(text, buttons=buttons, parse_mode="html")
+        await ab._reply_rich_or_text(
+            event, await ab._forwarders_rich(), text, buttons=buttons, parse_mode="html"
+        )
 
     @bot.on(events.NewMessage(pattern=r"^/removesupplier(?:\s+(.+))?"))
     async def handle_remove_supplier(event):
@@ -283,7 +272,10 @@ def register(bot, check_admin):
     async def handle_status(event):
         if not await check_admin(event):
             return
-        await event.reply(ab._status_report_text(), buttons=ab._status_buttons(), parse_mode="html")
+        await ab._reply_rich_or_text(
+            event, ab._status_rich(), ab._status_report_text(),
+            buttons=ab._status_buttons(), parse_mode="html",
+        )
 
     @bot.on(events.NewMessage(pattern=r"^(?:/pending|🟡 Pending|⏳ Pending|/review|⏳ Review)"))
     async def handle_pending(event):
@@ -334,8 +326,12 @@ def register(bot, check_admin):
             await event.reply(ab.texts.SKIPPED_EMPTY, buttons=ab._home_keyboard())
             return
 
-        text, buttons = ab._skipped_digest(skips, 0, ab.db.count_skipped_listings())
-        await event.reply(text, buttons=buttons, parse_mode="markdown")
+        total = ab.db.count_skipped_listings()
+        text, buttons = ab._skipped_digest(skips, 0, total)
+        await ab._reply_rich_or_text(
+            event, ab._skipped_rich(skips, 0, total), text,
+            buttons=buttons, parse_mode="markdown",
+        )
 
     @bot.on(events.NewMessage(pattern=r"^(?:/published|🟢 Published|✅ Published|/posts|✅ Posts)"))
     async def handle_published(event):
@@ -346,8 +342,12 @@ def register(bot, check_admin):
             await event.reply(ab.texts.PUBLISHED_EMPTY, buttons=ab._home_keyboard())
             return
 
-        text, buttons = ab._published_digest(rows, 0, ab.db.count_published_listings())
-        await event.reply(text, buttons=buttons, parse_mode="markdown")
+        total = ab.db.count_published_listings()
+        text, buttons = ab._published_digest(rows, 0, total)
+        await ab._reply_rich_or_text(
+            event, ab._published_rich(rows, 0, total), text,
+            buttons=buttons, parse_mode="markdown",
+        )
 
     @bot.on(events.NewMessage(pattern=r"^/post(?:[ \t]+(\d+))?"))
     async def handle_post(event):

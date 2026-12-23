@@ -380,6 +380,7 @@ async def _message_edit_in_place(
     buttons=None,
     parse_mode: str = "markdown",
     formatting_entities: Optional[list] = None,
+    rich_html: Optional[str] = None,
 ) -> Optional[int]:
     """Show the next admin screen by editing the tapped message in place.
 
@@ -394,6 +395,14 @@ async def _message_edit_in_place(
     """
     await _answer_callback(event)
     send_buttons = buttons if buttons else None
+    if rich_html:
+        from services.rich_messages import edit_rich
+
+        if await edit_rich(
+            ab.ADMIN_USER_ID, getattr(event, "message_id", None), rich_html, send_buttons
+        ):
+            return getattr(event, "message_id", None)
+        # Rich edit rejected (old client/API): fall through to text screen.
     if not _has_reply_keyboard(send_buttons):
         try:
             if formatting_entities:
@@ -527,3 +536,57 @@ def _channel_id_from_fwd(fwd) -> Optional[int]:
     if isinstance(saved_from_peer, PeerChat):
         return saved_from_peer.chat_id
     return None
+
+
+async def _reply_rich_or_text(
+    event, rich_html, text, buttons=None, parse_mode="markdown", formatting_entities=None
+):
+    """Command-reply variant: rich table first, current text on any failure."""
+    if rich_html:
+        from services.rich_messages import send_rich
+
+        sent_id = await send_rich(ab.ADMIN_USER_ID, rich_html, buttons)
+        if sent_id:
+            return sent_id
+    if formatting_entities:
+        try:
+            sent = await event.reply(
+                text, buttons=buttons, formatting_entities=formatting_entities
+            )
+            return getattr(sent, "id", None)
+        except Exception:
+            pass
+    sent = await event.reply(text, buttons=buttons, parse_mode=parse_mode)
+    return getattr(sent, "id", None)
+
+
+def _headers_rich(headers: List[dict], custom_emoji_enabled: Optional[bool] = None) -> str:
+    """Headers as a table; WTB custom emoji kept via tg-emoji tags.
+
+    If Telegram rejects the tags the caller falls back to the current
+    entity-based text, so premium headers are never lost."""
+    from services.rich_messages import esc, paragraph, screen
+
+    enabled = _headers_custom_emoji_enabled(custom_emoji_enabled)
+    mode = "🟢 Custom Emoji ON" if enabled else "🔴 Custom Emoji OFF (plain WTB)"
+    rows = []
+    for pos, h in enumerate(headers, start=1):
+        emojis = h.get("emoji") or []
+        if emojis and isinstance(emojis, list):
+            glyphs = "".join(
+                f'<tg-emoji emoji-id="{int(e.get("doc_id") or 0)}">'
+                f'{esc(e.get("alt") or "")}</tg-emoji>'
+                for e in emojis
+                if e.get("alt") and e.get("doc_id")
+            )
+        else:
+            glyphs = esc(h.get("text") or "?")
+        rows.append(f"<tr><td>#{pos}</td><td>{glyphs}</td></tr>")
+    table_html = (
+        "<table bordered striped><tr><th>#</th><th>Header</th></tr>"
+        + "".join(rows)
+        + "</table>"
+        if rows
+        else paragraph("No headers saved yet.")
+    )
+    return screen("🅰 Headers", paragraph(mode), table_html)
