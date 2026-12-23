@@ -161,7 +161,7 @@ class TestPhotoReview(unittest.TestCase):
             except OSError:
                 pass
 
-    async def _ingest_and_drain(self, *msgs):
+    async def _ingest_and_drain(self, *msgs, analysis=None):
         for msg in msgs:
             self.user_client.source_msgs[msg.id] = msg
             await self.ingest_mod._process_supplier_message(
@@ -174,7 +174,7 @@ class TestPhotoReview(unittest.TestCase):
             )
         with mock.patch(
             "services.ai_rephraser.analyze_message",
-            new=mock.AsyncMock(return_value=dict(_ANALYSIS)),
+            new=mock.AsyncMock(return_value=dict(analysis or _ANALYSIS)),
         ):
             await self.workers_mod.drain_held_listings(
                 self.user_client, self.bot, 50
@@ -454,7 +454,7 @@ class TestPhotoReview(unittest.TestCase):
                 db.get_listing_by_source(self.supplier["id"], m.id) for m in msgs
             ]
             self.assertEqual([r["status"] for r in rows],
-                             ["pending_review", "pending_review"])
+                             ["skipped_photo_no_caption"] * 2)
             self.assertNotEqual(rows[0]["fingerprint"], rows[1]["fingerprint"])
             # Re-delivery of the same captionless photo stays one row.
             await self.ingest_mod._process_supplier_message(
@@ -467,6 +467,74 @@ class TestPhotoReview(unittest.TestCase):
                 ).fetchone()["c"]
             self.assertEqual(count, 2)
 
+        asyncio.run(_run())
+
+
+    # ---- photo caption rule (Mahmoud) --------------------------------------
+    def test_captionless_photo_auto_skipped(self):
+        async def _run():
+            msg = _PhotoMsg(810000 + self._seq, text="", photo_id=1001,
+                            chat=self.chat)
+            await self._ingest_and_drain(msg)
+            listing = db.get_listing_by_source(self.supplier["id"], msg.id)
+            self.assertEqual(listing["status"], "skipped_photo_no_caption")
+            self.assertEqual(db.get_pending_listings(limit=5), [])
+            self.assertEqual(self.user_client.files, [])
+            skips = db.get_skipped_listings(limit=5)
+            self.assertTrue(any(k["reason"] == "photo_no_caption" for k in skips))
+        asyncio.run(_run())
+
+    def test_captionless_album_auto_skipped_one_listing(self):
+        async def _run():
+            base = 820000 + self._seq * 10
+            msgs = [
+                _PhotoMsg(base, text="", photo_id=1101, grouped_id=616161,
+                          chat=self.chat),
+                _PhotoMsg(base + 1, text="", photo_id=1102, grouped_id=616161,
+                          chat=self.chat),
+            ]
+            await self._ingest_and_drain(*msgs)
+            with db.db_session() as conn:
+                rows = conn.execute(
+                    "SELECT status FROM listings WHERE supplier_id = ?",
+                    (self.supplier["id"],),
+                ).fetchall()
+            self.assertEqual([r["status"] for r in rows],
+                             ["skipped_photo_no_caption"])
+            self.assertEqual(db.get_pending_listings(limit=5), [])
+        asyncio.run(_run())
+
+    def test_captioned_photo_non_listing_caption_skipped(self):
+        async def _run():
+            msg = _PhotoMsg(
+                830000 + self._seq,
+                text="paid off my payment, thanks bro",
+                photo_id=1201, chat=self.chat,
+            )
+            await self._ingest_and_drain(
+                msg,
+                analysis={"is_listing": False, "blocked": False,
+                          "block_reason": "", "platform": None,
+                          "intent": "neutral", "content": []},
+            )
+            listing = db.get_listing_by_source(self.supplier["id"], msg.id)
+            self.assertTrue(listing["status"].startswith("skipped"),
+                            listing["status"])
+            self.assertEqual(db.get_pending_listings(limit=5), [])
+            self.assertEqual(self.user_client.files, [])
+        asyncio.run(_run())
+
+    def test_captioned_photo_listing_goes_pending(self):
+        async def _run():
+            msg = _PhotoMsg(
+                840000 + self._seq,
+                text="WTS Bybit verified account $100",
+                photo_id=1301, chat=self.chat,
+            )
+            await self._ingest_and_drain(msg)
+            listing = db.get_listing_by_source(self.supplier["id"], msg.id)
+            self.assertEqual(listing["status"], "pending_approval")
+            self.assertEqual(self.user_client.files, [], "never auto-published")
         asyncio.run(_run())
 
     # ---- expired file_reference refresh ------------------------------------

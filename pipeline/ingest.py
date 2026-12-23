@@ -646,7 +646,8 @@ async def _process_supplier_message(
                 not media_only
                 and (album.get("raw_text") or "").startswith(m.MEDIA_ONLY_MARKER)
                 and album.get("status")
-                in ("held", "claimed", "pending_review", "pending_approval")
+                in ("held", "claimed", "pending_review", "pending_approval",
+                    "skipped_photo_no_caption")
             ):
                 await db.run_async(db.update_listing_raw_text, album["id"], raw_text)
                 await db.run_async(
@@ -661,6 +662,13 @@ async def _process_supplier_message(
                     raw_text,
                     price=caption_price,
                 )
+                if album.get("status") == "skipped_photo_no_caption":
+                    # Caption arrived after the captionless first item was
+                    # auto-skipped: resurrect for normal caption evaluation.
+                    await db.run_async(
+                        db.update_listing_status, album["id"], "held"
+                    )
+                    m.wake_held_worker()
                 logger.info(
                     "Album listing #%s adopted caption from sibling message %s.",
                     album["id"],
