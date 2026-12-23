@@ -662,18 +662,19 @@ def _home_button_row() -> List[List[object]]:
 
 
 def _home_text() -> str:
-    """Home header + KPI quote panel (HTML; send with parse_mode='html')."""
+    """Home greeting + status line + KPI quote panel (HTML; parse_mode='html')."""
     paused = ab.db.is_paused()
-    state_badge = "🟡 <b>Paused</b>" if paused else "🟢 <b>Running</b>"
-    asleep_badge = "💤 Away" if ab.db.is_buyer_asleep() else "☀️ Online"
-    text = f"⚡ <b>Home</b> — {state_badge} | {asleep_badge}"
+    status = "🟡 Bot is paused" if paused else "🟢 Bot is running"
+    if ab.db.is_buyer_asleep():
+        status += " · 💤 Away"
+    text = f"👋 <b>Hi Mahmoud</b>\n{status}"
     try:
         stats = ab.db.get_today_stats()
         text += (
-            "\n\n<blockquote>Today: "
-            f"🟢 <b>{stats.get('published', 0)}</b> published · "
-            f"🟡 <b>{stats.get('pending', 0)}</b> pending now · "
-            f"🔴 <b>{stats.get('total_skipped', 0)}</b> skipped</blockquote>"
+            "\n\n<blockquote><b>Today</b>\n"
+            f"🟢 Published <b>{stats.get('published', 0)}</b>\n"
+            f"🟡 Pending <b>{stats.get('pending', 0)}</b>\n"
+            f"🔴 Skipped <b>{stats.get('total_skipped', 0)}</b></blockquote>"
         )
     except Exception:
         pass
