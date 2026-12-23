@@ -365,13 +365,13 @@ class TestCustomEmojiHeaders(unittest.TestCase):
             self.assertTrue(db.headers_custom_emoji_enabled())
             await _dispatch_callback(bot, "headertoggle", self.ADMIN)
             self.assertFalse(db.headers_custom_emoji_enabled())
-            card = bot.sent[-1]
+            card = bot.edited[-1]
             self.assertIn("Custom Emoji: 🔴 OFF", card["text"])
             labels = [b.text for row in card["buttons"] for b in row]
             self.assertIn("Custom Emoji: 🔴 OFF", labels)
             await _dispatch_callback(bot, "headertoggle", self.ADMIN)
             self.assertTrue(db.headers_custom_emoji_enabled())
-            card = bot.sent[-1]
+            card = bot.edited[-1]
             self.assertIn("Custom Emoji: 🟢 ON", card["text"])
             labels = [b.text for row in card["buttons"] for b in row]
             self.assertIn("Custom Emoji: 🟢 ON", labels)

@@ -190,6 +190,7 @@ class _P5FakeBot:
     def __init__(self):
         self.handlers = []
         self.sent = []
+        self.edited = []
         self.deleted = []
         self.log = []
         self._n = 0
@@ -201,7 +202,7 @@ class _P5FakeBot:
 
         return deco
 
-    async def send_message(self, peer, text, buttons=None, parse_mode=None):
+    async def send_message(self, peer, text, buttons=None, parse_mode=None, formatting_entities=None):
         self._n += 1
         self.sent.append({
             "peer": peer, "text": text,
@@ -247,6 +248,7 @@ class _P5FakeEvent:
         self._answered = []
         self._replies = []
         self._deleted = 0
+        self.message_id = getattr(message, "id", None) or 4242
 
     @property
     def answers(self):
@@ -272,12 +274,16 @@ class _P5FakeEvent:
             self.bot.log.append(("reply", text))
         return self
 
-    async def edit(self, text, buttons=None, parse_mode=None):
-        self._replies.append({
+    async def edit(self, text, buttons=None, parse_mode=None, formatting_entities=None):
+        entry = {
             "text": text, "buttons": buttons or [], "parse_mode": parse_mode,
-        })
+            "formatting_entities": formatting_entities,
+        }
+        self._replies.append(entry)
         if self.bot is not None:
             self.bot.log.append(("edit", text))
+            self.bot.edited.append(entry)
+        return _P5FakeMsg(self.message_id, text=text)
 
     async def respond(self, text, buttons=None, parse_mode=None):
         return await self.reply(text, buttons=buttons, parse_mode=parse_mode)

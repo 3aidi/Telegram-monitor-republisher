@@ -792,23 +792,20 @@ class TestPhase5Handlers(unittest.TestCase):
         asyncio.run(_run())
 
     def test_admin_preview_sends_replacement_before_delete(self):
-        """👁️ Preview: the replacement preview is sent BEFORE the tapped card is
-        deleted (no silent card loss). Regression for F1: the card's action
-        buttons are built from the full listing dict."""
+        """👁️ Preview: the tapped card is edited in place into the preview
+        (no delete+send churn, no silent card loss). Regression for F1: the
+        card's action buttons are built from the full listing dict."""
 
         async def _run():
             lid = self._add_listing(status="pending_review")
             ev = await _dispatch_callback(self.bot, f"preview:{lid}", self.ADMIN)
             self.assertIn("Building preview of Listing", ev.answers[-1])
             self.assertTrue(
-                any(f"Preview of Listing #{lid}" in m["text"] for m in self.bot.sent),
-                "replacement preview must be sent",
+                any(f"Preview of Listing #{lid}" in m["text"] for m in self.bot.edited),
+                "preview must edit the tapped card in place",
             )
-            self.assertEqual(ev._deleted, 1)
-            send_at = next(i for i, entry in enumerate(self.bot.log) if entry[0] == "send")
-            delete_at = next(i for i, entry in enumerate(self.bot.log) if entry[0] == "event.delete")
-            self.assertLess(send_at, delete_at, "send MUST happen before delete")
-            data = _all_button_datas(self.bot)
+            self.assertEqual(ev._deleted, 0)
+            data = _button_datas(self.bot.edited[-1])
             self.assertTrue(
                 {f"edit:{lid}", f"approve:{lid}", f"skip:{lid}"} <= set(data),
                 "the F1 fix must build Edit/Approve/Skip from the listing dict",
@@ -853,9 +850,9 @@ class TestPhase5Handlers(unittest.TestCase):
         async def _run():
             self._add_destination()
             await _dispatch_callback(self.bot, "headeradd", self.ADMIN)
-            # The callback path replaces the message it was tapped on, so the
-            # prompt lands in bot.sent rather than event.replies.
-            self.assertIn("custom emoji", next(m["text"] for m in self.bot.sent
+            # The callback edits the tapped message in place, so the prompt
+            # lands in bot.edited rather than bot.sent.
+            self.assertIn("custom emoji", next(m["text"] for m in self.bot.edited
                                                if "custom emoji" in m["text"]))
             self.assertEqual(self.admin_mod._wizard_state.get(self.ADMIN),
                              {"step": "addheader"})
@@ -935,9 +932,8 @@ class TestPhase5Handlers(unittest.TestCase):
             self.assertIsNotNone(db.get_header(keep))
             self.assertEqual([h["id"] for h in db.list_headers()], [keep])
             self.assertTrue(any("deleted" in a for a in ev.answers), ev.answers)
-            # The redrawn menu is sent to the chat (the callback edits in place
-            # in the real bot, so the assertion is on what reached the chat).
-            card = next(m for m in self.bot.sent if "Deleted header" in m["text"])
+            # The redrawn menu edits the tapped message in place.
+            card = next(m for m in self.bot.edited if "Deleted header" in m["text"])
             card_datas = [b.data for row in card["buttons"] for b in row]
             # Redrawn list has the fixed Delete Header entry + Undo, no #n rows.
             self.assertIn(b"headerremove", card_datas)
@@ -952,7 +948,7 @@ class TestPhase5Handlers(unittest.TestCase):
             await _dispatch_callback(self.bot, "headeradd", self.ADMIN)
             self.assertEqual(self.admin_mod._wizard_state.get(self.ADMIN),
                              {"step": "addheader"})
-            self.assertIn("custom emoji", next(m["text"] for m in self.bot.sent
+            self.assertIn("custom emoji", next(m["text"] for m in self.bot.edited
                                                if "custom emoji" in m["text"]))
 
         asyncio.run(_run())
@@ -1001,7 +997,7 @@ class TestPhase5Handlers(unittest.TestCase):
             lid = self._add_listing(status="pending_approval", text="WTS Bybit full $100")
 
             await _dispatch_callback(self.bot, f"preview:{lid}", self.ADMIN)
-            preview = next(m["text"] for m in self.bot.sent
+            preview = next(m["text"] for m in self.bot.edited
                            if f"Preview of Listing #{lid}" in m["text"])
             pinned = db.get_listing_by_id(lid)["header_id"]
             self.assertIsNotNone(pinned, "preview must pin a header")
