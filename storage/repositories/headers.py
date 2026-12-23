@@ -5,7 +5,34 @@ import random
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
+from .audit import get_setting, set_setting
 from .base import db_session, run_async
+
+# app_settings key for the Headers-screen custom-emoji toggle. Unset means ON
+# (the behaviour before the toggle existed); only an explicit "0" is OFF.
+HEADERS_CUSTOM_EMOJI_SETTING = "headers_custom_emoji"
+
+# What a post header renders as while the toggle is OFF: plain text, with a
+# falsy document id so parser._build_custom_emoji_header emits no
+# MessageEntityCustomEmoji for it (premium emoji don't render for
+# non-Premium viewers, plain "WTB" renders for everyone).
+PLAIN_HEADER_EMOJI: List[Tuple[str, int]] = [("WTB", 0)]
+
+
+def headers_custom_emoji_enabled(db_path: Optional[str] = None) -> bool:
+    """True when posts use the saved custom-emoji header (the default).
+
+    False means every rendered post (publish, preview, republish) carries the
+    plain-text "WTB" header instead, with no header custom-emoji entities.
+    """
+    return get_setting(HEADERS_CUSTOM_EMOJI_SETTING, "1", db_path=db_path) != "0"
+
+
+def set_headers_custom_emoji_enabled(
+    enabled: bool, db_path: Optional[str] = None
+) -> None:
+    """Persist the custom-emoji header toggle ('1' custom emoji, '0' plain)."""
+    set_setting(HEADERS_CUSTOM_EMOJI_SETTING, "1" if enabled else "0", db_path=db_path)
 
 # ---------------------------------------------------------------------------
 # Custom-emoji headers (admin-managed pool, schema v12).
@@ -128,7 +155,17 @@ def resolve_header_for_listing(listing_id: int, db_path: Optional[str] = None) -
 def resolve_header_emoji_for_listing(
     listing_id: int, db_path: Optional[str] = None
 ) -> Tuple[Optional[int], List[Tuple[str, int]]]:
-    """Resolve sticky header for `listing_id` and return `(header_id, [(alt, doc_id), ...])`."""
+    """Resolve sticky header for `listing_id` and return `(header_id, [(alt, doc_id), ...])`.
+
+    This is the one choke point every render path (auto-publish, admin
+    preview/approve, edit, republish, stale-claim recovery) resolves its
+    header through, so the custom-emoji toggle is applied here: while OFF it
+    returns the plain "WTB" header and no header id — nothing is pinned, so
+    a header pinned while ON is still there when the toggle goes back ON,
+    and an unpinned listing picks one only once custom emoji are back on.
+    """
+    if not headers_custom_emoji_enabled(db_path=db_path):
+        return None, list(PLAIN_HEADER_EMOJI)
     header_id = resolve_header_for_listing(listing_id, db_path=db_path)
     if header_id is None:
         return None, []

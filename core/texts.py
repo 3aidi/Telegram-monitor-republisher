@@ -412,6 +412,15 @@ HEADER_STRAY = (
 )
 HEADER_SAVE_FAIL = "❌ Could not save header. Try again."
 HEADER_SAVED = "✅ Header saved ({n} in pool).\nTap a number to preview before deleting."
+# Custom-emoji toggle on the Headers screen: premium custom emoji only render
+# for Telegram Premium viewers, so OFF swaps the header for plain "WTB".
+HEADERS_CUSTOM_EMOJI_ON = "Custom Emoji: 🟢 ON"
+HEADERS_CUSTOM_EMOJI_OFF = "Custom Emoji: 🔴 OFF"
+HEADERS_CUSTOM_EMOJI_STATUS_ON = "Custom Emoji: 🟢 ON — posts use the saved custom-emoji header."
+HEADERS_CUSTOM_EMOJI_STATUS_OFF = "Custom Emoji: 🔴 OFF — posts use plain WTB, no custom emoji."
+HEADERS_CUSTOM_EMOJI_ANSWER_ON = "🟢 Custom emoji ON"
+HEADERS_CUSTOM_EMOJI_ANSWER_OFF = "🔴 Custom emoji OFF — plain WTB"
+HEADERS_EMPTY_PLAIN = "No headers saved yet (posts use plain WTB while Custom Emoji is OFF).\nTap ➕ Add Header to add {n} custom emoji."
 
 # ═══════════════════════════ SYSTEM & STARTUP ALERTS ═══════════════════════════
 MANUAL_MODE_ONLINE = "🛠 **Manual mode online.** Ingestion and auto-publish paused."
