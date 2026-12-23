@@ -353,6 +353,144 @@ async def held_listings_worker(
             raise
 
 
+async def _publish_one_approved(
+    client: TelegramClient, listing: dict, bot_client: Optional[TelegramClient]
+) -> None:
+    """Publish ONE approved listing. Raises on failure; the caller isolates
+    the failure to this row (bounded backoff / quarantine) so a poison row
+    can never stall the listings behind it."""
+    listing_id = listing["id"]
+    # DEDUP-RECHECK: the last line of defence before an external
+    # send. Dedup used to run only at ingest, so a listing that sat
+    # in the review queue for hours published with no duplicate check
+    # at all — and two rows both awaiting the admin could each win
+    # their own claim and both ship. Fails closed.
+    unique_ok, twin_id = await db.run_async(
+        db.assert_still_unique, listing_id, m.DEDUP_HOURS
+    )
+    if not unique_ok:
+        await db.run_async(
+            db.mark_duplicate_of, listing_id, twin_id
+        )
+        await db.run_async(
+            db.record_audit,
+            "duplicate_at_publish",
+            listing_id,
+            detail=f"already published as #{twin_id}",
+        )
+        logger.warning(
+            "Listing #%s blocked at publish: identical copy already "
+            "published as #%s. Marked skipped_duplicate.",
+            listing_id,
+            twin_id,
+        )
+        await m._alert_admin_duplicate_at_publish(
+            bot_client, listing_id, twin_id
+        )
+        return
+    # clean_text already holds the AI-rewritten body (or the raw fallback
+    # for listings captured before AI was available).
+    content_text = listing.get("clean_text") or listing.get("raw_text") or ""
+    content_lines = [ln.strip() for ln in content_text.split("\n") if ln.strip()]
+    post_number = await db.run_async(db.next_post_number)
+
+    # F3: atomic claim BEFORE any external send. Only the single
+    # winner proceeds; a second worker, admin double-tap, or
+    # crash-retry sees status 'publishing' / non-NULL msg id here and
+    # must NOT send another Telegram message.
+    #
+    # The claim is ALSO the authoritative final dedup gate, so a
+    # twin that committed between the pre-check above and here makes
+    # this return False. Distinguish the two causes: re-read the twin
+    # to tell "a copy beat me to the channel" from "someone else
+    # already owns this row".
+    claimed = await db.run_async(
+        db.claim_listing_for_publish,
+        listing_id,
+        post_number,
+        m.DEDUP_HOURS,
+    )
+    if not claimed:
+        race_twin = None
+        if not listing.get("manual_override"):
+            race_twin = await db.run_async(
+                db.get_earlier_duplicate_twin, listing_id, m.DEDUP_HOURS
+            )
+        if race_twin is not None:
+            await db.run_async(
+                db.mark_duplicate_of, listing_id, race_twin
+            )
+            await db.run_async(
+                db.record_audit,
+                "duplicate_at_publish",
+                listing_id,
+                detail=f"lost publish claim race to #{race_twin}",
+            )
+            logger.warning(
+                "Listing #%s lost the publish claim race to twin #%s; "
+                "marked skipped_duplicate.",
+                listing_id,
+                race_twin,
+            )
+            await m._alert_admin_duplicate_at_publish(
+                bot_client, listing_id, race_twin
+            )
+        else:
+            logger.info(
+                "Listing #%s already claimed for publishing by another "
+                "path; skipping.",
+                listing_id,
+            )
+        return
+
+    out_text, entities = parser.build_ai_message(
+        content_lines=content_lines,
+        platform=listing.get("platform_name"),
+        contact_username=m.CONTACT_USERNAME,
+        header_emoji=await db.header_emoji_for_listing(listing_id),
+        post_number=post_number,
+        source_text=listing.get("raw_text"),
+    )
+
+    # PublishError / unexpected errors propagate to the worker's per-listing
+    # isolation handler, which applies bounded retry/backoff and quarantine
+    # instead of failing the listing terminally on the first bad tick.
+    published_msg_id = await m.publish_to_destination(client, out_text, entities, listing=listing)
+
+    try:
+        await db.run_async(
+            db.update_listing_status,
+            listing_id=listing_id,
+            status="published",
+            published_message_id=published_msg_id,
+            post_number=post_number,
+        )
+        await db.run_async(db.record_audit, "published_approved", listing_id, detail=published_msg_id)
+        await m.enqueue_destination_forwardings(listing_id, published_msg_id)
+    except Exception as exc:
+        logger.exception(
+            "Worker published approved listing #%s (msg id %s) but bookkeeping failed: %s",
+            listing_id, published_msg_id, exc,
+        )
+        try:
+            await db.run_async(
+                db.update_listing_status,
+                listing_id=listing_id,
+                status="published",
+                published_message_id=published_msg_id,
+                post_number=post_number,
+            )
+            await m.enqueue_destination_forwardings(listing_id, published_msg_id)
+        except Exception:
+            logger.exception("Could not record published state for listing #%s", listing_id)
+    logger.info(
+        "Worker published approved listing #%s to %s (msg id: %s)",
+        listing_id,
+        m.DEST_CHANNEL,
+        published_msg_id,
+    )
+
+
 async def approved_listings_worker(
     client: TelegramClient, stop_event: asyncio.Event, bot_client: Optional[TelegramClient]
 ) -> None:
@@ -369,152 +507,77 @@ async def approved_listings_worker(
             # F3: first resolve claims that died mid-publish (crash between the
             # claim and the DB bookkeeping). Verification-based recovery either
             # records the message that actually landed or releases the claim.
-            await _recover_stale_publish_claims(client)
+            try:
+                await _recover_stale_publish_claims(client)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                # A recovery failure must not stall fresh approved publishes.
+                logger.exception("Stale publish-claim recovery failed; continuing")
             approved = await db.run_async(db.get_approved_listings_to_publish, 5)
             for listing in approved:
-                listing_id = listing["id"]
-                # DEDUP-RECHECK: the last line of defence before an external
-                # send. Dedup used to run only at ingest, so a listing that sat
-                # in the review queue for hours published with no duplicate check
-                # at all — and two rows both awaiting the admin could each win
-                # their own claim and both ship. Fails closed.
-                unique_ok, twin_id = await db.run_async(
-                    db.assert_still_unique, listing_id, m.DEDUP_HOURS
-                )
-                if not unique_ok:
-                    await db.run_async(
-                        db.mark_duplicate_of, listing_id, twin_id
-                    )
-                    await db.run_async(
-                        db.record_audit,
-                        "duplicate_at_publish",
-                        listing_id,
-                        detail=f"already published as #{twin_id}",
-                    )
-                    logger.warning(
-                        "Listing #%s blocked at publish: identical copy already "
-                        "published as #%s. Marked skipped_duplicate.",
-                        listing_id,
-                        twin_id,
-                    )
-                    await m._alert_admin_duplicate_at_publish(
-                        bot_client, listing_id, twin_id
-                    )
-                    continue
-                # clean_text already holds the AI-rewritten body (or the raw fallback
-                # for listings captured before AI was available).
-                content_text = listing.get("clean_text") or listing.get("raw_text") or ""
-                content_lines = [ln.strip() for ln in content_text.split("\n") if ln.strip()]
-                post_number = await db.run_async(db.next_post_number)
-
-                # F3: atomic claim BEFORE any external send. Only the single
-                # winner proceeds; a second worker, admin double-tap, or
-                # crash-retry sees status 'publishing' / non-NULL msg id here and
-                # must NOT send another Telegram message.
-                #
-                # The claim is ALSO the authoritative final dedup gate, so a
-                # twin that committed between the pre-check above and here makes
-                # this return False. Distinguish the two causes: re-read the twin
-                # to tell "a copy beat me to the channel" from "someone else
-                # already owns this row".
-                claimed = await db.run_async(
-                    db.claim_listing_for_publish,
-                    listing_id,
-                    post_number,
-                    m.DEDUP_HOURS,
-                )
-                if not claimed:
-                    race_twin = None
-                    if not listing.get("manual_override"):
-                        race_twin = await db.run_async(
-                            db.get_earlier_duplicate_twin, listing_id, m.DEDUP_HOURS
-                        )
-                    if race_twin is not None:
-                        await db.run_async(
-                            db.mark_duplicate_of, listing_id, race_twin
-                        )
-                        await db.run_async(
-                            db.record_audit,
-                            "duplicate_at_publish",
-                            listing_id,
-                            detail=f"lost publish claim race to #{race_twin}",
-                        )
-                        logger.warning(
-                            "Listing #%s lost the publish claim race to twin #%s; "
-                            "marked skipped_duplicate.",
-                            listing_id,
-                            race_twin,
-                        )
-                        await m._alert_admin_duplicate_at_publish(
-                            bot_client, listing_id, race_twin
-                        )
-                    else:
-                        logger.info(
-                            "Listing #%s already claimed for publishing by another "
-                            "path; skipping.",
-                            listing_id,
-                        )
-                    continue
-
-                out_text, entities = parser.build_ai_message(
-                    content_lines=content_lines,
-                    platform=listing.get("platform_name"),
-                    contact_username=m.CONTACT_USERNAME,
-                    header_emoji=await db.header_emoji_for_listing(listing_id),
-                    post_number=post_number,
-                    source_text=listing.get("raw_text"),
-                )
-
-                published_msg_id = None
                 try:
-                    published_msg_id = await m.publish_to_destination(client, out_text, entities, listing=listing)
-                except m.PublishError as exc:
-                    await db.run_async(db.mark_listing_failed, listing_id, str(exc))
-                    logger.error(
-                        "Worker failed to publish approved listing #%s after retries → failed queue: %s",
-                        listing_id,
-                        exc,
-                    )
-                    continue
+                    await _publish_one_approved(client, listing, bot_client)
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
-                    await db.run_async(db.mark_listing_failed, listing_id, str(exc)[:500])
-                    logger.exception("Worker failed to publish approved listing #%s", listing_id)
-                    continue
-
-                try:
-                    await db.run_async(
-                        db.update_listing_status,
-                        listing_id=listing_id,
-                        status="published",
-                        published_message_id=published_msg_id,
-                        post_number=post_number,
-                    )
-                    await db.run_async(db.record_audit, "published_approved", listing_id, detail=published_msg_id)
-                    await m.enqueue_destination_forwardings(listing_id, published_msg_id)
-                except Exception as exc:
-                    logger.exception(
-                        "Worker published approved listing #%s (msg id %s) but bookkeeping failed: %s",
-                        listing_id, published_msg_id, exc,
-                    )
+                    # Poison-row isolation: whatever this row did (bad data,
+                    # render error, publish failure), it backs off
+                    # exponentially and quarantines after a bounded number of
+                    # attempts — the rest of the batch still publishes now.
+                    listing_id = listing["id"]
                     try:
-                        await db.run_async(
-                            db.update_listing_status,
-                            listing_id=listing_id,
-                            status="published",
-                            published_message_id=published_msg_id,
-                            post_number=post_number,
+                        result = await db.run_async(
+                            db.record_approved_publish_failure,
+                            listing_id,
+                            str(exc)[:500],
+                            max_attempts=getattr(m, "APPROVED_PUBLISH_MAX_ATTEMPTS", 5),
+                            base_seconds=getattr(
+                                m, "APPROVED_PUBLISH_RETRY_BASE_SECONDS", 30
+                            ),
+                            cap_seconds=getattr(
+                                m, "APPROVED_PUBLISH_RETRY_CAP_SECONDS", 3600
+                            ),
                         )
-                        await m.enqueue_destination_forwardings(listing_id, published_msg_id)
                     except Exception:
-                        logger.exception("Could not record published state for listing #%s", listing_id)
-                logger.info(
-                    "Worker published approved listing #%s to %s (msg id: %s)",
-                    listing_id,
-                    m.DEST_CHANNEL,
-                    published_msg_id,
-                )
+                        logger.exception(
+                            "Could not record publish failure for listing #%s",
+                            listing_id,
+                        )
+                        continue
+                    if result["quarantined"]:
+                        logger.error(
+                            "Approved listing #%s quarantined after %d publish "
+                            "attempts: %s",
+                            listing_id, result["attempts"], exc,
+                        )
+                        await db.run_async(
+                            db.record_audit, "publish_quarantined", listing_id,
+                            detail=str(exc)[:500],
+                        )
+                        if bot_client and m.ADMIN_USER_ID:
+                            try:
+                                await bot_client.send_message(
+                                    m.ADMIN_USER_ID,
+                                    f"🧪 Approved listing #{listing_id} was "
+                                    f"quarantined after {result['attempts']} "
+                                    f"failed publish attempts and will not "
+                                    f"block the queue. Last error: "
+                                    f"{str(exc)[:300]}",
+                                    parse_mode=None,
+                                )
+                            except Exception:
+                                logger.exception(
+                                    "Failed to alert admin about quarantined "
+                                    "listing #%s", listing_id,
+                                )
+                    else:
+                        logger.warning(
+                            "Approved listing #%s publish attempt %d failed; "
+                            "retry after %s: %s",
+                            listing_id, result["attempts"],
+                            result["retry_at"], exc,
+                        )
         except asyncio.CancelledError:
             raise
         except Exception:
