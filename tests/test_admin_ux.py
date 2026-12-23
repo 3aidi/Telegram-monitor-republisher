@@ -329,7 +329,10 @@ class TestUiRedesign(unittest.TestCase):
         )
         self.assertEqual(glyphs, "WTB")
         buttons = self.ab._headers_buttons(db.list_headers())
-        self.assertTrue(buttons[0][0].style.bg_primary)  # Add Header = blue
+        # Toggle first (green ON by default), then Add Header = blue.
+        self.assertEqual(buttons[0][0].text, "Custom Emoji: 🟢 ON")
+        self.assertTrue(buttons[0][0].style.bg_success)
+        self.assertTrue(buttons[1][0].style.bg_primary)  # Add Header = blue
 
     def test_headers_fixed_buttons_and_delete_picker(self):
         for i in range(14):
@@ -339,7 +342,7 @@ class TestUiRedesign(unittest.TestCase):
         # Fixed set regardless of header count; no per-header #n buttons.
         self.assertEqual(
             self._datas(self.ab._headers_buttons(headers)),
-            ["headeradd", "headerremove", "menu:settings", "menu:home"],
+            ["headertoggle", "headeradd", "headerremove", "menu:settings", "menu:home"],
         )
         # Undo still slots in after a deletion.
         self.assertIn("undoheader:1", self._datas(

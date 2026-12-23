@@ -74,6 +74,38 @@ async def handle(bot, event, data_str):
         )
         return True
 
+    # Custom-emoji toggle: ON publishes the saved custom-emoji header, OFF
+    # publishes plain "WTB" with no header entities (premium emoji don't
+    # render for non-Premium viewers). Persisted in app_settings via
+    # db.set_headers_custom_emoji_enabled; redrawn list shows the new state.
+    if data_str == "headertoggle":
+        enabled = not ab.db.headers_custom_emoji_enabled()
+        await ab.db.run_async(ab.db.set_headers_custom_emoji_enabled, enabled)
+        logger.info("Headers custom emoji toggled %s", "ON" if enabled else "OFF")
+        await event.answer(
+            ab.texts.HEADERS_CUSTOM_EMOJI_ANSWER_ON
+            if enabled
+            else ab.texts.HEADERS_CUSTOM_EMOJI_ANSWER_OFF
+        )
+        await ab.db.run_async(
+            ab.db.record_audit,
+            "headers_custom_emoji_toggled",
+            None,
+            actor_id=event.sender_id,
+            detail="on" if enabled else "off",
+        )
+        headers = ab.db.list_headers()
+        text, entities = ab._headers_menu_payload(
+            headers, custom_emoji_enabled=enabled
+        )
+        await ab._message_delete_send(
+            event,
+            text,
+            buttons=ab._headers_buttons(headers, custom_emoji_enabled=enabled),
+            formatting_entities=entities,
+        )
+        return True
+
     # Delete picker, mirroring the Forwarders remove picker: "headerremove"
     # opens it, "headerremove:page:<n>" paginates. #n rows reuse the
     # existing delheader: preview/confirm unchanged; Back returns to list.

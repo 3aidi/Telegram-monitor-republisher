@@ -74,7 +74,9 @@ def _build_custom_emoji_header(
     ``cursor`` is the absolute UTF-16 offset the header starts at, so entities
     come back already positioned for the whole post rather than local to this
     substring. Returns ("", []) for an empty pool, which renders no header line
-    at all.
+    at all. A falsy ``document_id`` renders its ``alt`` as plain text with no
+    entity — that is the plain "WTB" header used while the Headers-screen
+    custom-emoji toggle is OFF (see db.PLAIN_HEADER_EMOJI).
     """
     if not emoji:
         return "", []
@@ -82,7 +84,8 @@ def _build_custom_emoji_header(
     entities: list = []
     offset = cursor
     for alt, document_id in emoji:
-        entities.append(_make_custom_emoji_entity(offset, document_id, alt))
+        if document_id:
+            entities.append(_make_custom_emoji_entity(offset, document_id, alt))
         text_parts.append(alt)
         # Advance by this glyph's OWN utf-16 width, so a multi-code-unit alt
         # (🔥=2, 🇵🇱=4) never desyncs the next entity from its text.
@@ -414,7 +417,9 @@ def build_ai_message(
     and then keeps it, so the admin preview always matches what publishes). The
     caller passes an already-resolved list, so this function stays a pure
     formatter: with ``header_emoji`` empty or None NO header line is rendered at
-    all, which is what happens until the admin has added one.
+    all, which is what happens until the admin has added one. While the
+    custom-emoji toggle is OFF the resolver instead passes plain "WTB" (falsy
+    document id), rendered as text with no header entity.
 
     The platform name is owned by the BODY, not by this shell: the AI is told to
     open the body with the platform name, so no separate platform line is
