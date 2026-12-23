@@ -27,6 +27,7 @@ async def handle(bot, event, data_str):
 
     destpage_match = re.match(r"^dest:page:(-?\d+)$", data_str)
     if destpage_match:
+        await event.answer()
         raw_page = int(destpage_match.group(1))
         destinations = await ab.db.run_async(ab.db.get_destination_health)
         start, _, _, _, _ = ab._page_window(len(destinations), raw_page, page_size=ab._DEST_PAGE_SIZE)
@@ -142,22 +143,13 @@ async def handle(bot, event, data_str):
             actor_id=ab.ADMIN_USER_ID,
             detail=str(sid),
         )
-        try:
-            await event.delete()
-        except Exception:
-            pass
-        try:
-            await event.client.send_message(
-                ab.ADMIN_USER_ID,
-                ab.texts.SOURCE_DELETED.format(name=ab._esc_md(ab._pretty_source(s.get('channel_username'), s.get('display_name')))),
-                parse_mode="markdown",
-            )
-        except Exception:
-            pass
         suppliers = ab.db.list_suppliers(active_only=False)
-        await event.client.send_message(
-            ab.ADMIN_USER_ID,
-            ab._sources_menu_text(suppliers),
+        deleted_note = ab.texts.SOURCE_DELETED.format(
+            name=ab._esc_md(ab._pretty_source(s.get('channel_username'), s.get('display_name')))
+        )
+        await ab._message_edit_in_place(
+            event,
+            f"{deleted_note}\n\n{ab._sources_menu_text(suppliers)}",
             buttons=ab._sources_buttons(suppliers),
             parse_mode=None,
         )

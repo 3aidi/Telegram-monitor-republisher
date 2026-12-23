@@ -114,7 +114,15 @@ async def handle(bot, event, data_str):
                 else:
                     sync_results.append(f"• **{acct}**: 🔴 Failed / Private (needs invite link)")
         summary = f"📋 **Sync Result for {label}:**\n\n" + "\n".join(sync_results)
-        await event.client.send_message(ab.ADMIN_USER_ID, summary, parse_mode="markdown")
+        await ab._message_edit_in_place(
+            event,
+            summary,
+            buttons=[
+                [Button.inline(ab.texts.BTN_BACK, data=f"dest:{did}")],
+                [Button.inline(ab.texts.BTN_HOME, data="menu:home")],
+            ],
+            parse_mode="markdown",
+        )
         return True
 
     destdel_match = re.match(r"^destdel:(\d+)$", data_str)
@@ -156,28 +164,20 @@ async def handle(bot, event, data_str):
             actor_id=ab.ADMIN_USER_ID,
             detail=str(did),
         )
-        try:
-            await event.delete()
-        except Exception:
-            pass
-        try:
-            await event.client.send_message(
-                ab.ADMIN_USER_ID,
-                ab.texts.DEST_DELETE_PERM.format(name=ab._destination_markup(ab._destination_label(d), d.get('chat_id'))),
-                parse_mode="markdown",
-            )
-        except Exception:
-            pass
         destinations = await ab.db.run_async(ab.db.get_destination_health)
-        await event.client.send_message(
-            ab.ADMIN_USER_ID,
-            ab._destinations_menu_text(destinations),
+        deleted_note = ab.texts.DEST_DELETE_PERM.format(
+            name=ab._destination_markup(ab._destination_label(d), d.get('chat_id'))
+        )
+        await ab._message_edit_in_place(
+            event,
+            f"{deleted_note}\n\n{ab._destinations_menu_text(destinations)}",
             buttons=ab._destinations_buttons(destinations),
             parse_mode="markdown",
         )
         return True
 
     if data_str == "destdel:all_dead":
+        await event.answer()
         rows = await ab.db.run_async(ab.db.get_destination_health)
         dead = [r for r in rows if r.get("is_dead")]
         if not dead:
@@ -197,6 +197,7 @@ async def handle(bot, event, data_str):
         return True
 
     if data_str == "destdel:confirm_dead":
+        await event.answer()
         rows = await ab.db.run_async(ab.db.get_destination_health)
         dead = [r for r in rows if r.get("is_dead")]
         deleted_count = 0
@@ -236,6 +237,7 @@ async def handle(bot, event, data_str):
         return True
 
     if data_str == "desthealth:view":
+        await event.answer()
         rows = await ab.db.run_async(ab.db.get_destination_health)
         text = ab.format_destination_health_report(rows)
         dead = [r for r in rows if r.get("is_dead")]
@@ -277,7 +279,7 @@ async def handle(bot, event, data_str):
             await ab._message_delete_send(
                 event,
                 ab.texts.DEST_ADD_ERROR.format(error=exc),
-                buttons=ab._home_keyboard(),
+                buttons=ab._home_button_row(),
             )
             return True
         await ab.db.run_async(
@@ -290,7 +292,7 @@ async def handle(bot, event, data_str):
         await ab._message_delete_send(
             event,
             ab.texts.DEST_ADDED_UNVERIFIED.format(name=ab._destination_markup(raw)),
-            buttons=ab._home_keyboard(),
+            buttons=ab._home_button_row(),
         )
         return True
 
@@ -308,19 +310,12 @@ async def handle(bot, event, data_str):
                 actor_id=ab.ADMIN_USER_ID,
                 detail=f"re-seeded {n} supplier(s)",
             )
-            try:
-                await event.delete()
-            except Exception:
-                pass
-            try:
-                await event.client.send_message(
-                    ab.ADMIN_USER_ID,
-                    ab.texts.RESEED_DONE.format(n=n),
-                    buttons=ab._home_keyboard(),
-                    parse_mode="markdown",
-                )
-            except Exception:
-                pass
+            await ab._message_edit_in_place(
+                event,
+                ab.texts.RESEED_DONE.format(n=n),
+                buttons=ab._home_button_row(),
+                parse_mode="markdown",
+            )
         except Exception:
             logger.exception("reseed_from_env failed")
             await event.answer(ab.texts.RESEED_FAIL, alert=True)
@@ -350,19 +345,12 @@ async def handle(bot, event, data_str):
             actor_id=ab.ADMIN_USER_ID,
             detail=raw,
         )
-        try:
-            await event.delete()
-        except Exception:
-            pass
-        try:
-            await event.client.send_message(
-                ab.ADMIN_USER_ID,
-                ab.texts.SOURCE_STORED_UNRESOLVED.format(name=username),
-                buttons=ab._home_keyboard(),
-                parse_mode="markdown",
-            )
-        except Exception:
-            pass
+        await ab._message_edit_in_place(
+            event,
+            ab.texts.SOURCE_STORED_UNRESOLVED.format(name=username),
+            buttons=ab._home_button_row(),
+            parse_mode="markdown",
+        )
         return True
 
     if data_str == "supadd":

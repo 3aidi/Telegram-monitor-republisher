@@ -401,6 +401,8 @@ _LAZY_REEXPORTS = {
     "_destination_url": ("admin.ui", "_destination_url"),
     "_channel_view_buttons": ("admin.ui", "_channel_view_buttons"),
     "_message_delete_send": ("admin.ui", "_message_delete_send"),
+    "_message_edit_in_place": ("admin.ui", "_message_edit_in_place"),
+    "_answer_callback": ("admin.ui", "_answer_callback"),
     "_listing_action_buttons": ("admin.ui", "_listing_action_buttons"),
     "_esc_md": ("admin.ui", "_esc_md"),
     "_esc_html": ("admin.ui", "_esc_html"),
@@ -495,6 +497,21 @@ def setup_admin_handlers(bot: TelegramClient) -> None:
     async def handle_callback(event):
         from admin.destinations_ui import _home_inline_keyboard, _home_text
         from admin.ui import _message_delete_send
+        # Answer each callback at most once: branches that answer with a
+        # toast/alert win; _message_edit_in_place answers the rest before
+        # rendering, so no button leaves a spinner. (Telethon also guards
+        # this, but the flag lets the helper know an answer already went.)
+        _orig_answer = event.answer
+
+        async def _answer_once(message=None, alert=False, **kwargs):
+            if getattr(event, "_callback_answered", False):
+                return None
+            event._callback_answered = True
+            if message is None:
+                return await _orig_answer(alert=alert, **kwargs)
+            return await _orig_answer(message, alert=alert, **kwargs)
+
+        event.answer = _answer_once
         logger.info(
             "CallbackQuery received: sender=%s data=%r",
             event.sender_id,

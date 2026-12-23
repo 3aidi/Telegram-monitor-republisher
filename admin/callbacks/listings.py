@@ -156,6 +156,7 @@ async def handle(bot, event, data_str):
         except ValueError:
             await event.answer(ab.texts.SKIP_INVALID, alert=True)
             return True
+        await event.answer()
         reopened = await ab.db.run_async(ab.db.reopen_skipped, skip_id)
         if not reopened:
             await event.answer(ab.texts.SKIP_NOT_FOUND, alert=True)
@@ -194,13 +195,37 @@ async def handle(bot, event, data_str):
             logger.exception("Failed to build preview for listing #%s", listing_id)
             await event.answer(ab.texts.PREVIEW_FAIL, alert=True)
             return True
-        # Send the replacement preview FIRST so the original prompt card is
-        # never removed without a confirmed replacement in its place.
-        try:
-            await ab._send_listing_card(
-                event.client,
-                ab.ADMIN_USER_ID,
-                listing,
+        if photos.listing_photo_refs(listing):
+            # Photo listing: an edit cannot attach the image, so send
+            # the photo card first, then remove the tapped card.
+            try:
+                await ab._send_listing_card(
+                    event.client,
+                    ab.ADMIN_USER_ID,
+                    listing,
+                    ab.texts.PREVIEW_FULL.format(
+                        id=listing_id,
+                        source=ab._esc_md(ab._pretty_source(listing.get('supplier_username'), listing.get('supplier_display_name'))),
+                        status=listing['status'],
+                        text=preview_text,
+                    ),
+                    buttons=ab._listing_action_buttons(listing),
+                    parse_mode="markdown",
+                )
+            except Exception:
+                logger.exception("Failed to send preview message for listing #%s", listing_id)
+                await event.answer(ab.texts.PREVIEW_SEND_FAIL, alert=True)
+                return True
+            # Only now is the tapped card removed.
+            try:
+                await event.delete()
+            except Exception:
+                pass
+        else:
+            # Edit the tapped card into the preview in place (the helper falls
+            # back to delete+send if the card cannot be edited, e.g. media).
+            await ab._message_edit_in_place(
+                event,
                 ab.texts.PREVIEW_FULL.format(
                     id=listing_id,
                     source=ab._esc_md(ab._pretty_source(listing.get('supplier_username'), listing.get('supplier_display_name'))),
@@ -210,15 +235,6 @@ async def handle(bot, event, data_str):
                 buttons=ab._listing_action_buttons(listing),
                 parse_mode="markdown",
             )
-        except Exception:
-            logger.exception("Failed to send preview message for listing #%s", listing_id)
-            await event.answer(ab.texts.PREVIEW_SEND_FAIL, alert=True)
-            return True
-        # Only now is the tapped card removed.
-        try:
-            await event.delete()
-        except Exception:
-            pass
         return True
 
     edit_match = re.match(r"^edit:(\d+)$", data_str)
@@ -232,25 +248,18 @@ async def handle(bot, event, data_str):
             return True
         listing_id = listing["id"]
         ab._wizard_state[ab.ADMIN_USER_ID] = {"step": "edit", "listing_id": listing_id}
-        # Delete the tapped prompt; the wizard prompt below becomes the new anchor.
-        try:
-            await event.delete()
-        except Exception:
-            pass
-        try:
-            sent = await event.client.send_message(
-                ab.ADMIN_USER_ID,
-                ab._edit_prompt(listing, ab._drafts.get(listing_id)),
-                buttons=[Button.inline(ab.texts.BTN_CANCEL, data="wiz:cancel")],
-                parse_mode="markdown",
-            )
-            prompt_id = getattr(sent, "id", None)
-            if prompt_id:
-                state = dict(ab._wizard_state.get(ab.ADMIN_USER_ID) or {})
-                state["prompt_message_id"] = prompt_id
-                ab._wizard_state[ab.ADMIN_USER_ID] = state
-        except Exception:
-            logger.exception("Failed to send edit prompt for listing #%s", listing_id)
+        # Edit the tapped card into the wizard prompt; it stays the anchor
+        # (prompt_message_id) for cancel/cleanup.
+        prompt_id = await ab._message_edit_in_place(
+            event,
+            ab._edit_prompt(listing, ab._drafts.get(listing_id)),
+            buttons=[Button.inline(ab.texts.BTN_CANCEL, data="wiz:cancel")],
+            parse_mode="markdown",
+        )
+        if prompt_id:
+            state = dict(ab._wizard_state.get(ab.ADMIN_USER_ID) or {})
+            state["prompt_message_id"] = prompt_id
+            ab._wizard_state[ab.ADMIN_USER_ID] = state
         return True
 
     sold_match = re.match(r"^sold:(\d+)$", data_str)
@@ -298,18 +307,12 @@ async def handle(bot, event, data_str):
                 Button.inline(ab.texts.BTN_CANCEL, data="cancel_skip_all"),
             ]
         ]
-        try:
-            await event.edit(
-                ab.texts.SKIP_ALL_CONFIRM.format(count=count),
-                buttons=confirm_buttons,
-                parse_mode="markdown",
-            )
-        except Exception:
-            await event.respond(
-                ab.texts.SKIP_ALL_CONFIRM.format(count=count),
-                buttons=confirm_buttons,
-                parse_mode="markdown",
-            )
+        await ab._message_edit_in_place(
+            event,
+            ab.texts.SKIP_ALL_CONFIRM.format(count=count),
+            buttons=confirm_buttons,
+            parse_mode="markdown",
+        )
         return True
 
     if data_str == "confirm_skip_all_pending":
@@ -320,23 +323,12 @@ async def handle(bot, event, data_str):
         ab._review_session_total = 0
         ab._review_session_done = 0
         await event.answer(f"Skipped {skipped_count} listing(s)")
-        try:
-            await event.edit(
-                ab.texts.SKIP_ALL_DONE.format(count=skipped_count),
-                buttons=None,
-                parse_mode="markdown",
-            )
-        except Exception:
-            try:
-                await event.delete()
-            except Exception:
-                pass
-            await event.client.send_message(
-                ab.ADMIN_USER_ID,
-                ab.texts.SKIP_ALL_DONE.format(count=skipped_count),
-                buttons=ab._home_keyboard(),
-                parse_mode="markdown",
-            )
+        await ab._message_edit_in_place(
+            event,
+            ab.texts.SKIP_ALL_DONE.format(count=skipped_count),
+            buttons=ab._home_button_row(),
+            parse_mode="markdown",
+        )
         await ab._refresh_home_keyboard(bot)
         return True
 
@@ -386,19 +378,12 @@ async def handle(bot, event, data_str):
             listing.get("raw_text") or listing.get("clean_text") or "",
         )
         await event.answer(ab.texts.SKIPPED_ANSWER)
-        try:
-            await event.delete()
-        except Exception:
-            pass
-        try:
-            await event.client.send_message(
-                ab.ADMIN_USER_ID,
-                ab.texts.SKIPPED_MSG.format(id=listing_id),
-                buttons=ab._home_keyboard(),
-                parse_mode="markdown",
-            )
-        except Exception:
-            pass
+        await ab._message_edit_in_place(
+            event,
+            ab.texts.SKIPPED_MSG.format(id=listing_id),
+            buttons=ab._home_button_row(),
+            parse_mode="markdown",
+        )
         await ab._advance_review(bot)
         return True
 
@@ -418,7 +403,7 @@ async def handle(bot, event, data_str):
             await ab._message_delete_send(
                 event,
                 ab.texts.APPROVE_STALE.format(id=listing_id, status=fresh['status']),
-                buttons=ab._home_keyboard(),
+                buttons=ab._home_button_row(),
             )
             await ab._advance_review(bot)
             return True
