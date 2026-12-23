@@ -419,3 +419,57 @@ async def _activate_authenticated_forwarder(bot: TelegramClient) -> Optional[str
         )
     )
     return acct.get("display_name") or acct.get("phone")
+
+
+def _published_rich(rows: List[dict], page: int = 0, total: Optional[int] = None) -> str:
+    from services.rich_messages import paragraph, screen, table
+
+    body = []
+    for p in rows:
+        src = ab._pretty_source(p.get("supplier_username"), p.get("supplier_display_name"))
+        if not src or src == "?":
+            src = (p.get("platform_name") or p.get("game_name") or "Source").title()
+        body.append(
+            [
+                f"#{p['post_number']}" if p.get("post_number") is not None else p.get("id"),
+                src,
+                (p.get("platform_name") or "").title(),
+                "⚪ Sold" if p.get("status") == "sold" else "🟢 Published",
+            ]
+        )
+    footer = ""
+    if total is not None:
+        _, _, page_count, _, _ = ab._page_window(max(int(total), len(rows)), page)
+        footer = ab._page_footer(page, page_count)
+    return screen(
+        "🟢 Published",
+        table(["Post", "Source", "Platform", "Status"], body)
+        if body
+        else paragraph("Nothing published yet."),
+        paragraph(footer),
+    )
+
+
+def _skipped_rich(skips: List[dict], page: int = 0, total: Optional[int] = None) -> str:
+    from services.rich_messages import paragraph, screen, table
+
+    body = [
+        [
+            (k.get("reason") or "unknown").replace("_", " "),
+            ab._pretty_source(k.get("channel_username"), k.get("display_name")) or "?",
+            _relative_time(k.get("timestamp")),
+        ]
+        for k in skips
+    ]
+    footer = ""
+    if total is not None:
+        _, _, page_count, _, _ = ab._page_window(max(int(total), len(skips)), page)
+        footer = ab._page_footer(page, page_count)
+    return screen(
+        "🔴 Skipped",
+        table(["Reason", "Source", "Age"], body)
+        if body
+        else paragraph("Nothing skipped."),
+        paragraph(footer),
+        paragraph("Tap a row button below to re-review."),
+    )

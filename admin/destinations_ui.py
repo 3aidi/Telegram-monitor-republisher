@@ -805,3 +805,123 @@ def _status_report_text() -> str:
     if ab.db.get_setting("user_client_premium") == "0":
         msg = "⚠️ <i>User Client is not Telegram Premium</i> — custom-emoji headers and flags may not render.\n\n" + msg
     return msg
+
+
+# ---- Rich Message table variants (Bot API 10.1; text fallback kept) ----
+def _sources_rich(suppliers: List[dict], page: int = 0) -> str:
+    from services.rich_messages import paragraph, screen, table
+
+    start, end, page_count, _, _ = _page_window(len(suppliers), page)
+    rows = [
+        [
+            ab._source_status_icon(s),
+            ab._pretty_source(s.get("channel_username"), s.get("display_name")),
+            "Active" if s.get("active") else "Paused",
+        ]
+        for s in suppliers[start:end]
+    ]
+    return screen(
+        "📋 Sources",
+        table(["", "Source", "Status"], rows) if rows else paragraph("No sources yet."),
+        paragraph(_page_footer(page, page_count)),
+        paragraph("Tap a source below to manage it."),
+    )
+
+
+def _destinations_rich(destinations: List[dict], page: int = 0) -> str:
+    from services.rich_messages import paragraph, screen, table
+
+    start, end, page_count, _, _ = _page_window(
+        len(destinations), page, page_size=ab._DEST_PAGE_SIZE
+    )
+    rows = [
+        [
+            _destination_icon(d),
+            _destination_label(d),
+            (_destination_health_note(d).strip(" —") or "Healthy"),
+        ]
+        for d in destinations[start:end]
+    ]
+    active_count = sum(1 for d in destinations if d.get("active"))
+    return screen(
+        "📥 Destinations",
+        paragraph(
+            f"Configured: {len(destinations)} ({active_count} active) · "
+            f"Main Channel: {ab.get_dest_channel() or '(None)'}"
+        ),
+        table(["", "Destination", "Health"], rows)
+        if rows
+        else paragraph("No destinations yet."),
+        paragraph(_page_footer(page, page_count)),
+        paragraph("Tap a destination below to manage settings."),
+    )
+
+
+async def _forwarders_rich() -> str:
+    from services.rich_messages import paragraph, screen, table
+
+    accounts = await ab.db.run_async(ab.db.list_forward_accounts)
+    connected = _connected_session_names()
+    rows = [
+        [idx, _forwarder_display(acct), _forwarder_status(acct, idx, connected)]
+        for idx, acct in enumerate(accounts, start=1)
+    ]
+    return screen(
+        "👥 Forwarders",
+        paragraph("Cascading failover: 1st forwards, 2nd takes over if restricted."),
+        table(["#", "Account", "Status"], rows)
+        if rows
+        else paragraph("No dedicated forwarder accounts yet. Main account is fallback."),
+    )
+
+
+def _status_rich() -> str:
+    from services.rich_messages import details, paragraph, screen, table
+
+    stats = ab.db.get_today_stats()
+    totals = table(
+        ["Metric", "Today"],
+        [
+            ["🟢 Published", stats["published"]],
+            ["🟡 Pending", stats["pending"]],
+            ["🔴 Skipped", stats["total_skipped"]],
+            ["Processed", stats["total_processed"]],
+            ["Active sources", stats["active_suppliers"]],
+        ],
+    )
+    supplier_rows = [
+        [
+            ab._pretty_source(s.get("channel_username"), s.get("supplier_display_name")),
+            s["processed"],
+            s["published"],
+            s["skipped"],
+        ]
+        for s in stats["supplier_breakdown"]
+        if s["processed"] or s["published"] or s["skipped"]
+    ]
+    reason_rows = [
+        [str(r).replace("_", " "), c] for r, c in stats["skip_reasons"].items()
+    ]
+    blocks = [totals]
+    if supplier_rows:
+        blocks.append(
+            details(
+                "By Source",
+                table(["Source", "Listings", "Published", "Skipped"], supplier_rows),
+            )
+        )
+    if reason_rows:
+        blocks.append(details("Skip Breakdown", table(["Reason", "Count"], reason_rows)))
+    try:
+        import services.ai_rephraser as ai_rephraser
+
+        ai = ai_rephraser.provider_stats()
+        ai_rows = [
+            [name.title(), (ai.get(name) or [0, 0])[0], (ai.get(name) or [0, 0])[1]]
+            for name in ("groq", "gemini", "openrouter")
+        ]
+        blocks.append(details("AI Providers", table(["Provider", "Served", "Failed"], ai_rows)))
+    except Exception:
+        pass
+    banner = paragraph("🟡 Paused — auto-publishing stopped") if ab.db.is_paused() else ""
+    return screen("📊 Status — today (UTC)", banner, *blocks)

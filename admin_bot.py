@@ -442,6 +442,14 @@ _LAZY_REEXPORTS = {
     "_send_pending_page": ("admin.review", "_send_pending_page"),
     "_post_card": ("admin.review", "_post_card"),
     "_execute_sold": ("admin.review", "_execute_sold"),
+    "_reply_rich_or_text": ("admin.ui", "_reply_rich_or_text"),
+    "_headers_rich": ("admin.ui", "_headers_rich"),
+    "_sources_rich": ("admin.destinations_ui", "_sources_rich"),
+    "_destinations_rich": ("admin.destinations_ui", "_destinations_rich"),
+    "_forwarders_rich": ("admin.destinations_ui", "_forwarders_rich"),
+    "_status_rich": ("admin.destinations_ui", "_status_rich"),
+    "_published_rich": ("admin.review", "_published_rich"),
+    "_skipped_rich": ("admin.review", "_skipped_rich"),
     "_activate_authenticated_forwarder": ("admin.review", "_activate_authenticated_forwarder"),
 }
 

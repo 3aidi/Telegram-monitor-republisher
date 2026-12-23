@@ -21,7 +21,7 @@ async def handle(bot, event, data_str):
             event,
             ab._sources_menu_text(suppliers, page),
             buttons=ab._sources_buttons(suppliers, page),
-            parse_mode=None,
+            parse_mode=None, rich_html=ab._sources_rich(suppliers, page),
         )
         return True
 
@@ -36,7 +36,7 @@ async def handle(bot, event, data_str):
             event,
             ab._destinations_menu_text(destinations, page),
             buttons=ab._destinations_buttons(destinations, page),
-            parse_mode=None,
+            parse_mode=None, rich_html=ab._destinations_rich(destinations, page),
         )
         return True
 
@@ -48,7 +48,7 @@ async def handle(bot, event, data_str):
         page = start // ab._PAGE_SIZE
         skips = ab.db.get_skipped_listings(limit=ab._PAGE_SIZE, offset=start)
         text, buttons = ab._skipped_digest(skips, page, total)
-        await ab._message_delete_send(event, text, buttons=buttons, parse_mode="markdown")
+        await ab._message_delete_send(event, text, buttons=buttons, parse_mode="markdown", rich_html=ab._skipped_rich(skips, page, total))
         return True
 
     pubpage_match = re.match(r"^pub:page:(-?\d+)$", data_str)
@@ -59,7 +59,7 @@ async def handle(bot, event, data_str):
         page = start // ab._PAGE_SIZE
         rows = ab.db.get_published_listings(limit=ab._PAGE_SIZE, offset=start)
         text, buttons = ab._published_digest(rows, page, total)
-        await ab._message_delete_send(event, text, buttons=buttons, parse_mode="markdown")
+        await ab._message_delete_send(event, text, buttons=buttons, parse_mode="markdown", rich_html=ab._published_rich(rows, page, total))
         return True
 
     pendpage_match = re.match(r"^pend:page:(-?\d+)$", data_str)
