@@ -76,6 +76,8 @@ STATUS_PAUSED_BANNER = "🟡 <b>Paused</b> — Auto-publishing stopped\n\n"
 
 # ═══════════════════════════ REVIEW CARD (PENDING) ═══════════════════════════
 REASONS = {
+    "photo_review": "📷 Photo — Verify",
+    "media_only": "📷 Photo — No Caption",
     "unknown_platform": "Platform Unidentified",
     "manual_review": "Manual Review",
     "blocked_keyword": "Keyword Screen — Verify",
@@ -98,6 +100,8 @@ REVIEW_CARD = (
     "<i>{actions}</i>"
 )
 REVIEW_PLATFORM_NONE = "—"
+REVIEW_PHOTO_NOTE = "📷 {count} photo(s) attached — check the image before approving."
+REVIEW_PHOTO_LOAD_FAIL = "⚠️ 📷 Photo could not be loaded — open Source ↗ and check it before approving."
 REVIEW_POS_REMAINING = "{remaining} remaining"
 NO_PENDING = "🟢 Nothing pending."
 NO_PENDING_PAGE = "🟢 No listings pending approval right now."

@@ -32,6 +32,7 @@ An automated, robust Telegram channel monitor and republisher for digital accoun
    - Price is always shown as the static `Price DM` — never republished, negotiated privately.
 9. **Admin Approval Bot**:
     - Inline `[Approve]` and `[Skip]` buttons for ambiguous listings.
+    - **Photo listings never auto-publish**: any post with a photo (albums included, as one listing) waits in Pending with the image shown on the review card; approving publishes the post with its photo(s).
     - `/preview <id>` shows the exact formatted post before publishing.
 10. **Publish Reliability**:
     - Retry with exponential backoff, automatic FloodWait sleep, and destination throttling.

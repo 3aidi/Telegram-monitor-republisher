@@ -7,6 +7,7 @@ from telethon import Button
 from telethon.errors import MessageIdInvalidError, MessageNotModifiedError
 
 import admin_bot as ab
+import pipeline.photos as photos
 
 logger = logging.getLogger("admin_bot")
 
@@ -196,8 +197,10 @@ async def handle(bot, event, data_str):
         # Send the replacement preview FIRST so the original prompt card is
         # never removed without a confirmed replacement in its place.
         try:
-            await event.client.send_message(
+            await ab._send_listing_card(
+                event.client,
                 ab.ADMIN_USER_ID,
+                listing,
                 ab.texts.PREVIEW_FULL.format(
                     id=listing_id,
                     source=ab._esc_md(ab._pretty_source(listing.get('supplier_username'), listing.get('supplier_display_name'))),
@@ -530,17 +533,27 @@ async def handle(bot, event, data_str):
                 return True
             await ab.publish_guard.throttle()
             published_msg_id = None
+            extra_photo_ids = []
             dest_peer = ab.db.to_peer_reference(ab.DEST_CHANNEL)
             try:
-                sent_msg = await ab.publish_guard.run_with_floodwait_retry(
-                    lambda text=republished_text, ent=entities: ab.user_client_ref.send_message(
-                        dest_peer, text,
-                        formatting_entities=ent
-                    ),
-                    f"approve send listing #{listing_id}",
-                    max_total_sleep=ab.APPROVE_FLOODWAIT_BUDGET_SECONDS,
+                # PHOTO-1: approve publishes WITH the photo(s) the admin
+                # just reviewed (caption post, or photo(s)+text past the
+                # caption limit); extra ids are stored + forwarded below.
+                published_msg_id, extra_photo_ids = (
+                    await ab.publish_guard.run_with_floodwait_retry(
+                        lambda text=republished_text, ent=entities: photos.send_post_with_photos(
+                            ab.user_client_ref, dest_peer, text, ent, listing
+                        ),
+                        f"approve send listing #{listing_id}",
+                        max_total_sleep=ab.APPROVE_FLOODWAIT_BUDGET_SECONDS,
+                    )
                 )
-                published_msg_id = sent_msg.id
+                if extra_photo_ids:
+                    await ab.db.run_async(
+                        ab.db.set_published_photo_message_ids,
+                        listing_id,
+                        extra_photo_ids,
+                    )
             except Exception as e:
                 logger.exception("Send failed for listing #%s via user_client: %s", listing_id, e)
                 # Ambiguous failure: the message may actually have landed even
@@ -601,6 +614,10 @@ async def handle(bot, event, data_str):
                 await ab.db.run_async(
                     ab.db.queue_forwarding, listing_id, ab.DEST_CHANNEL, published_msg_id
                 )
+                for extra_id in extra_photo_ids:
+                    await ab.db.run_async(
+                        ab.db.queue_forwarding, listing_id, ab.DEST_CHANNEL, extra_id
+                    )
                 ab.notify_forward()
             except Exception as exc:
                 logger.exception(
@@ -618,6 +635,10 @@ async def handle(bot, event, data_str):
                     await ab.db.run_async(
                         ab.db.queue_forwarding, listing_id, ab.DEST_CHANNEL, published_msg_id
                     )
+                    for extra_id in extra_photo_ids:
+                        await ab.db.run_async(
+                            ab.db.queue_forwarding, listing_id, ab.DEST_CHANNEL, extra_id
+                        )
                     ab.notify_forward()
                 except Exception:
                     logger.exception("Could not record published state for listing #%s", listing_id)

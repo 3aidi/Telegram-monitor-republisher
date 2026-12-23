@@ -467,7 +467,7 @@ async def approved_listings_worker(
 
                 published_msg_id = None
                 try:
-                    published_msg_id = await m.publish_to_destination(client, out_text, entities)
+                    published_msg_id = await m.publish_to_destination(client, out_text, entities, listing=listing)
                 except m.PublishError as exc:
                     await db.run_async(db.mark_listing_failed, listing_id, str(exc))
                     logger.error(
