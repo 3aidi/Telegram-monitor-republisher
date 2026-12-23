@@ -35,6 +35,8 @@ from tests.test_edit_in_place import (  # noqa: F401
 
 from tests.test_rich_messages import TestRichBuilder  # noqa: F401
 
+from tests.test_chat_picker import TestChatPicker  # noqa: F401
+
 if __name__ == "__main__":
     import unittest
 

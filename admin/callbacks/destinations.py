@@ -354,6 +354,9 @@ async def handle(bot, event, data_str):
         return True
 
     if data_str == "supadd":
+        await event.answer()
+        if await ab._send_chat_picker(event, "source"):
+            return True
         ab._wizard_state[ab.ADMIN_USER_ID] = {"step": "add"}
         await ab._message_delete_send(
             event,
@@ -364,6 +367,9 @@ async def handle(bot, event, data_str):
         return True
 
     if data_str == "destadd":
+        await event.answer()
+        if await ab._send_chat_picker(event, "destination"):
+            return True
         ab._wizard_state[ab.ADMIN_USER_ID] = {"step": "adddest"}
         await ab._message_delete_send(
             event,
@@ -384,6 +390,9 @@ async def handle(bot, event, data_str):
         return True
 
     if data_str == "mainchan:edit":
+        await event.answer()
+        if await ab._send_chat_picker(event, "main"):
+            return True
         ab._wizard_state[ab.ADMIN_USER_ID] = {"step": "set_main_channel"}
         text = ab.texts.MAIN_CHANNEL_PROMPT
         buttons = [[Button.inline(ab.texts.BTN_CANCEL, data="wiz:cancel")]]
