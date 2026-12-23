@@ -160,6 +160,22 @@ FORWARD_WORKER_INTERVAL = get_float_env("FORWARD_WORKER_INTERVAL", 0.5)
 # listing from burst-forwarding to every destination back-to-back, which is what
 # triggers Telegram flood-limits / spam restrictions on the acting account.
 FORWARD_PACING_SECONDS = get_float_env("FORWARD_PACING_SECONDS", 1.0)
+# PEER_FLOOD circuit breaker: a spam-restricted forwarder is skipped entirely
+# for this long (Telegram gives no duration; @SpamBot is the source of truth),
+# while healthy forwarders keep delivering. The main account never silently
+# takes over when forwarders are configured but none is healthy.
+FORWARD_PEER_FLOOD_COOLDOWN_SECONDS = get_int_env(
+    "FORWARD_PEER_FLOOD_COOLDOWN_SECONDS", 21600
+)
+# Poison-row bound for approved publishes: exponential backoff between
+# attempts, then quarantine in the failed queue + admin alert.
+APPROVED_PUBLISH_MAX_ATTEMPTS = get_int_env("APPROVED_PUBLISH_MAX_ATTEMPTS", 5)
+APPROVED_PUBLISH_RETRY_BASE_SECONDS = get_int_env(
+    "APPROVED_PUBLISH_RETRY_BASE_SECONDS", 30
+)
+APPROVED_PUBLISH_RETRY_CAP_SECONDS = get_int_env(
+    "APPROVED_PUBLISH_RETRY_CAP_SECONDS", 3600
+)
 # Optional dedicated forward-only account (DEST-ROUTE): a second Telethon session
 # that forwards messages to destinations. By default, when active, it forwards to
 # ALL active destinations so newly joined groups are handled automatically without
@@ -817,7 +833,11 @@ async def main() -> None:
     )
     worker_task = asyncio.create_task(approved_listings_worker(user_client, stop_event, bot_client))
     forward_task = asyncio.create_task(
-        forwarding_worker(user_client, stop_event, forward_client=forward_clients_pool or forward_client)
+        forwarding_worker(
+            user_client, stop_event,
+            forward_client=forward_clients_pool or forward_client,
+            bot_client=bot_client,
+        )
     )
     retention_task = asyncio.create_task(retention_worker(stop_event))
     backup_task = asyncio.create_task(backup_worker(stop_event))

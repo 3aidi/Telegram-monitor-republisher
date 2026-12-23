@@ -110,6 +110,18 @@ if BaseSettings is not None:
         forward_pacing_seconds: float = Field(
             default=1.0, alias="FORWARD_PACING_SECONDS"
         )
+        forward_peer_flood_cooldown_seconds: int = Field(
+            default=21600, alias="FORWARD_PEER_FLOOD_COOLDOWN_SECONDS"
+        )
+        approved_publish_max_attempts: int = Field(
+            default=5, alias="APPROVED_PUBLISH_MAX_ATTEMPTS"
+        )
+        approved_publish_retry_base_seconds: int = Field(
+            default=30, alias="APPROVED_PUBLISH_RETRY_BASE_SECONDS"
+        )
+        approved_publish_retry_cap_seconds: int = Field(
+            default=3600, alias="APPROVED_PUBLISH_RETRY_CAP_SECONDS"
+        )
         forward_session_name: str = Field(default="", alias="FORWARD_SESSION_NAME")
         forward_session_names: str = Field(default="", alias="FORWARD_SESSION_NAMES")
         forward_session_destinations: str = Field(
