@@ -92,11 +92,11 @@ def _destination_icon(d: dict) -> str:
     # the account was banned from still shows as "active" and still swallows a
     # doomed forward on every post, so surface delivery health next to it.
     if d.get("is_dead"):
-        return "❌"
+        return "🔴"
     if d.get("is_flapping"):
-        return "⚠️"
+        return "🟡"
     if d.get("is_throttled"):
-        return "⏳"
+        return "🟡"
     return "🟢"
 
 
@@ -313,13 +313,13 @@ async def _resolve_destination_peer(target) -> Optional[object]:
 def _forwarder_status(acct: dict, idx: int, connected_sessions) -> str:
     """One account's status label, shared by the list and the remove picker."""
     if not acct.get("active"):
-        return "⏸️ Paused"
+        return "🟡 Paused"
     s_name = acct.get("session_name")
     is_conn = s_name in connected_sessions or (
         len(ab.forward_clients_ref) >= idx
         and getattr(ab.forward_clients_ref[idx - 1], "is_connected", lambda: False)()
     )
-    return "🟢 Ready" if is_conn else "⚪ Offline"
+    return "🟢 Ready" if is_conn else "🔴 Offline"
 
 
 def _connected_session_names() -> set:
@@ -664,16 +664,16 @@ def _home_button_row() -> List[List[object]]:
 def _home_text() -> str:
     """Home header + KPI quote panel (HTML; send with parse_mode='html')."""
     paused = ab.db.is_paused()
-    state_badge = "⏸️ <b>Paused</b>" if paused else "🟢 <b>Running</b>"
+    state_badge = "🟡 <b>Paused</b>" if paused else "🟢 <b>Running</b>"
     asleep_badge = "💤 Away" if ab.db.is_buyer_asleep() else "☀️ Online"
     text = f"⚡ <b>Home</b> — {state_badge} | {asleep_badge}"
     try:
         stats = ab.db.get_today_stats()
         text += (
-            "\n\n<blockquote>📊 Today: "
-            f"<b>{stats.get('published', 0)}</b> published · "
-            f"<b>{stats.get('pending', 0)}</b> pending now · "
-            f"<b>{stats.get('total_skipped', 0)}</b> skipped</blockquote>"
+            "\n\n<blockquote>Today: "
+            f"🟢 <b>{stats.get('published', 0)}</b> published · "
+            f"🟡 <b>{stats.get('pending', 0)}</b> pending now · "
+            f"🔴 <b>{stats.get('total_skipped', 0)}</b> skipped</blockquote>"
         )
     except Exception:
         pass
@@ -691,12 +691,12 @@ def _home_inline_keyboard() -> List[List[object]]:
         pend = ab.db.count_pending_listings()
     except Exception:
         pend = 0
-    pending_label = f"Pending ({pend})" if pend else "Pending"
+    pending_label = f"Pending ({pend})" if pend else "🟡 Pending"
     return [
         [Button.inline(pending_label, data="home:pending",
                        style="primary" if pend else None)],
-        [Button.inline("✅ Published", data="home:published"),
-         Button.inline("🚫 Skipped", data="home:skipped")],
+        [Button.inline("🟢 Published", data="home:published"),
+         Button.inline("🔴 Skipped", data="home:skipped")],
         [Button.inline("📋 Sources", data="menu:sources"),
          Button.inline(ab.DESTINATIONS_BTN, data="menu:destinations")],
         [Button.inline("📊 Status", data="menu:status"),

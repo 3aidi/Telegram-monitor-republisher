@@ -73,12 +73,12 @@ class TestAdminUxReorg(unittest.TestCase):
         rows = self.ab._home_keyboard()
         self.assertEqual([len(r) for r in rows], [1, 1, 1])  # one column
         labels = [b.button.text for row in rows for b in row]
-        self.assertEqual(labels, ["⏳ Pending", "✅ Published", "🏠 Home"])
+        self.assertEqual(labels, ["🟡 Pending", "🟢 Published", "🏠 Home"])
         db.insert_listing(self.sid, 9, None, None, "pending_approval",
                           "r", "c", db_path=UX_DB)
         labels = [b.button.text for row in self.ab._home_keyboard()
                   for b in row]
-        self.assertEqual(labels[0], "⏳ Pending (1)")
+        self.assertEqual(labels[0], "🟡 Pending (1)")
 
     def test_pending_label_refreshes_on_queue_change(self):
         # Stale-count bug: label said Pending (1) after queue emptied.
@@ -104,7 +104,7 @@ class TestAdminUxReorg(unittest.TestCase):
             db.update_listing_status(lid, "published", db_path=UX_DB)
             self.assertTrue(await self.ab._refresh_home_keyboard(bot, ADMIN))
             labels = [b.button.text for row in bot.sent[-1][1] for b in row]
-            self.assertEqual(labels[0], "⏳ Pending")
+            self.assertEqual(labels[0], "🟡 Pending")
             self.assertTrue(bot.deleted)
             # new pending increments -> refresh shows (1)
             lid2 = db.insert_listing(self.sid, 10, None, None,
@@ -112,12 +112,12 @@ class TestAdminUxReorg(unittest.TestCase):
                                      db_path=UX_DB)
             self.assertTrue(await self.ab._refresh_home_keyboard(bot, ADMIN))
             labels = [b.button.text for row in bot.sent[-1][1] for b in row]
-            self.assertEqual(labels[0], "⏳ Pending (1)")
+            self.assertEqual(labels[0], "🟡 Pending (1)")
             # skip empties again -> refresh back to plain
             db.update_listing_status(lid2, "skipped_admin", db_path=UX_DB)
             self.assertTrue(await self.ab._refresh_home_keyboard(bot, ADMIN))
             labels = [b.button.text for row in bot.sent[-1][1] for b in row]
-            self.assertEqual(labels[0], "⏳ Pending")
+            self.assertEqual(labels[0], "🟡 Pending")
 
         asyncio.run(_run())
 
@@ -128,11 +128,11 @@ class TestAdminUxReorg(unittest.TestCase):
         async def _run():
             # Counted label still routes to Pending (prefix match), and a
             # wizard waiting for input must not swallow the tap.
-            await _dispatch_message(self.bot, "⏳ Pending (1)",
+            await _dispatch_message(self.bot, "🟡 Pending (1)",
                                     sender_id=ADMIN)
             self.assertTrue(self._sent_texts())
             self.ab._wizard_state[ADMIN] = {"step": "add"}
-            await _dispatch_wizard(self.bot, "⏳ Pending (1)",
+            await _dispatch_wizard(self.bot, "🟡 Pending (1)",
                                    sender_id=ADMIN)
             self.assertNotIn(ADMIN, self.ab._wizard_state)
             ev = await _dispatch_message(self.bot, "✅ Published",
@@ -197,7 +197,7 @@ class TestAdminUxReorg(unittest.TestCase):
             # Home tap), not an inline row that would leave the count stale.
             labels = [b.button.text for row in ev.replies[-1]["buttons"]
                       for b in row]
-            self.assertEqual(labels, ["⏳ Pending", "✅ Published", "🏠 Home"])
+            self.assertEqual(labels, ["🟡 Pending", "🟢 Published", "🏠 Home"])
 
         asyncio.run(_run())
 

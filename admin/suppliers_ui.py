@@ -54,10 +54,10 @@ def _supplier_ref_from_text(text: str) -> Tuple[Optional[str], Optional[int]]:
 
 
 def _source_status_icon(s: dict) -> str:
-    """🟢 active · 🔴 paused · ⚠️ unresolved (so dead suppliers are never invisible again)."""
+    """🟢 active · 🟡 paused · 🔵 unresolved (so dead suppliers are never invisible again)."""
     if not s.get("channel_id"):
-        return "⚠️"
-    return "🟢" if s.get("active") else "🔴"
+        return "🔵"
+    return "🟢" if s.get("active") else "🟡"
 
 
 def _entity_display(entity, fallback: Optional[str] = None) -> str:

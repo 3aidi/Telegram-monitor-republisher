@@ -201,8 +201,8 @@ class TestCustomEmojiHeaders(unittest.TestCase):
                         for b in row]
         self.assertNotIn(admin_bot.HEADERS_BTN, reply_labels)
         self.assertNotIn("home:headers", inline_datas)
-        self.assertTrue(reply_labels[0].startswith("⏳ Pending"))
-        self.assertEqual(reply_labels[1], "✅ Published")
+        self.assertTrue(reply_labels[0].startswith("🟡 Pending"))
+        self.assertEqual(reply_labels[1], "🟢 Published")
         self.assertEqual(reply_labels[2], "🏠 Home")
         for data in ("home:pending", "home:published", "menu:sources",
                       "menu:destinations", "home:skipped", "menu:status",

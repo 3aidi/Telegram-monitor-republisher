@@ -80,7 +80,7 @@ def register(bot, check_admin):
             parse_mode="markdown",
         )
 
-    @bot.on(events.NewMessage(pattern=r"^(?:/pause|/resume|⏸ All Stop|▶ All Start|⏸ Pause|▶ Resume)$"))
+    @bot.on(events.NewMessage(pattern=r"^(?:/pause|/resume|⏸ All Stop|▶ All Start|🟡 Pause|⏸ Pause|▶ Resume)$"))
     async def handle_pause_toggle(event):
         if not await check_admin(event):
             return
@@ -285,7 +285,7 @@ def register(bot, check_admin):
             return
         await event.reply(ab._status_report_text(), buttons=ab._status_buttons(), parse_mode="html")
 
-    @bot.on(events.NewMessage(pattern=r"^(?:/pending|⏳ Pending|/review|⏳ Review)"))
+    @bot.on(events.NewMessage(pattern=r"^(?:/pending|🟡 Pending|⏳ Pending|/review|⏳ Review)"))
     async def handle_pending(event):
         if not await check_admin(event):
             return
@@ -325,7 +325,7 @@ def register(bot, check_admin):
             parse_mode="markdown",
         )
 
-    @bot.on(events.NewMessage(pattern=r"^(?:/skipped|🚫 Skipped)"))
+    @bot.on(events.NewMessage(pattern=r"^(?:/skipped|🔴 Skipped|🚫 Skipped)"))
     async def handle_skipped(event):
         if not await check_admin(event):
             return
@@ -337,7 +337,7 @@ def register(bot, check_admin):
         text, buttons = ab._skipped_digest(skips, 0, ab.db.count_skipped_listings())
         await event.reply(text, buttons=buttons, parse_mode="markdown")
 
-    @bot.on(events.NewMessage(pattern=r"^(?:/published|✅ Published|/posts|✅ Posts)"))
+    @bot.on(events.NewMessage(pattern=r"^(?:/published|🟢 Published|✅ Published|/posts|✅ Posts)"))
     async def handle_published(event):
         if not await check_admin(event):
             return

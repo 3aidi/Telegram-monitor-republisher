@@ -118,7 +118,7 @@ async def send_review_notification(
         snippet = "(No content)"
 
     text = (
-        f"📬 <b>Sent to Manual Review</b> · Listing #{listing_id}\n"
+        f"🔵 <b>Sent to Manual Review</b> · Listing #{listing_id}\n"
         f"<b>Source:</b> {src_disp}\n"
         f"<b>Platform:</b> {ab._esc_html(platform)}\n"
         f"<b>Reason:</b> {ab._esc_html(reason_label)}\n\n"
@@ -169,7 +169,7 @@ async def send_edit_rejected_alert(
     buttons = [
         [
             Button.inline("Apply", data=f"apply_edit:{listing_id}", style="success"),
-            Button.inline("🚫 Ignore", data=f"ignore_edit:{listing_id}"),
+            Button.inline("🔴 Ignore", data=f"ignore_edit:{listing_id}"),
         ]
     ]
     try:
@@ -202,7 +202,7 @@ async def send_published_alert(
     snippet_part = f"\n\n<blockquote>{ab._esc_html(snippet)}</blockquote>" if snippet else ""
 
     text = (
-        f"✅ <b>Published — Post {ab._esc_html(post_disp)}</b>\n"
+        f"🟢 <b>Published — Post {ab._esc_html(post_disp)}</b>\n"
         f"Platform: {ab._esc_html(platform_disp)} | Source: {src or '?'}"
         f"{snippet_part}"
     )
@@ -256,7 +256,7 @@ def _skip_notification(k: dict) -> Tuple[str, List[List[object]]]:
     listing_part = f" — Listing #{k['listing_id']}" if k.get("listing_id") else ""
     reason = k.get("reason", "unknown")
     text = (
-        f"⏳ Skipped — {reason} — {src}{listing_part}"
+        f"🔴 Skipped — {reason} — {src}{listing_part}"
     )
     buttons = [[Button.inline(ab.texts.BTN_REREVIEW, data=f"reskip:{k['skip_id']}", style="primary")]]
     src_url = ab._source_url({

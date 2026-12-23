@@ -147,10 +147,10 @@ def register(bot, check_admin):
         # HEADERS_BTN is still listed even though no button carries it any more:
         # it costs nothing, and if the label is ever re-added to a keyboard the
         # allowlist must already be covering it.
-        if text.startswith("⏳ Pending") or text in (
+        if text.startswith(("🟡 Pending", "⏳ Pending")) or text in (
                     "📊 Status", "📋 Sources", ab.DESTINATIONS_BTN,
-                    "⏸ All Stop", "▶ All Start", "⏸ Pause", "▶ Resume", "❓ Help",
-                    "✅ Published", "🚫 Skipped", "🏠 Home", "👥 Forwarders",
+                    "⏸ All Stop", "▶ All Start", "🟡 Pause", "⏸ Pause", "▶ Resume", "❓ Help",
+                    "🟢 Published", "✅ Published", "🔴 Skipped", "🚫 Skipped", "🏠 Home", "👥 Forwarders",
                     "⚙️ Settings", "💤 I'm Asleep", "☀️ I'm Awake",
                     "💤 Sleep", "☀️ Wake", ab.HEADERS_BTN):
             ab._wizard_state.pop(ab.ADMIN_USER_ID, None)
