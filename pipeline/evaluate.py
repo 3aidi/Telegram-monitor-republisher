@@ -36,6 +36,22 @@ def _supplier_label(supplier: dict) -> str:
     return "?"
 
 
+async def _skip_photo_listing(bot_client, supplier, listing, status, reason, detail):
+    """Photo rule: a photo that is not a publishable listing is skipped
+    outright (never pending) — captionless, payment proof, blocked, or
+    AI says the caption is not a listing."""
+    listing_id = listing["id"]
+    await db.run_async(db.update_listing_status, listing_id, status)
+    await db.run_async(
+        db.log_skip, listing.get("supplier_id"),
+        listing.get("source_message_id"), reason,
+        listing.get("raw_text") or "",
+    )
+    await db.run_async(db.record_audit, reason, listing_id, detail=detail[:200])
+    logger.info("Listing #%s skipped (%s).", listing_id, reason)
+    await m._alert_admin_on_skip(bot_client, supplier, listing_id, reason)
+
+
 def deterministic_fallback_publish_ok(
     paused: bool,
     risky_keyword: Optional[str],
@@ -151,8 +167,19 @@ async def _evaluate_listing(
     has_photo = photos.listing_has_photo(listing)
     m._mark_activity()
 
-    # Media-only posts have no analyzable text: skip fingerprint/AI entirely and
-    # route straight to admin review (never silently dropped, never auto-published).
+    # Photo with NO caption: automatically skipped (Mahmoud's rule) —
+    # never pending, never published. An album whose caption arrives on a
+    # later item resurrects this row at ingest (see pipeline/ingest.py).
+    if has_photo and (media_only or not raw_text.strip()):
+        await _skip_photo_listing(
+            bot_client, supplier, listing,
+            "skipped_photo_no_caption", "photo_no_caption",
+            "Photo with no caption auto-skipped",
+        )
+        return
+
+    # Other media-only posts (no photo ref) have no analyzable text: route
+    # straight to admin review (never silently dropped, never auto-published).
     if media_only:
         await db.run_async(db.update_listing_status, listing_id, "pending_review")
         await db.run_async(
@@ -203,6 +230,12 @@ async def _evaluate_listing(
     # payment details, and is the #1 misclassification into the buy auto-publish
     # path — so it is caught BEFORE the AI and routed to manual review.
     payment_proof = filters.detect_payment_proof(raw_text)
+    if payment_proof and has_photo:
+        await _skip_photo_listing(
+            bot_client, supplier, listing,
+            "skipped_filter", "payment_proof", payment_proof,
+        )
+        return
     if payment_proof:
         await db.run_async(db.update_listing_status, listing_id, "pending_review")
         await db.run_async(
@@ -374,6 +407,14 @@ async def _evaluate_listing(
     # A wrong "blocked" would silently destroy a real listing, so flagged
     # messages go to admin review, not the trash.
     risky_keyword = filters.contains_blocked_keyword(raw_text)
+    if (analysis.get("blocked") or risky_keyword) and has_photo:
+        reason = analysis.get("block_reason") or f"blocked-keyword screen: {risky_keyword}"
+        await db.run_async(db.record_blocklist_hit, listing_id, reason[:200])
+        await _skip_photo_listing(
+            bot_client, supplier, listing,
+            "skipped_filter", "photo_blocked", reason,
+        )
+        return
     if analysis.get("blocked") or risky_keyword:
         reason = analysis.get("block_reason") or f"blocked-keyword screen: {risky_keyword}"
         await db.run_async(db.update_listing_status, listing_id, "pending_review")
@@ -392,31 +433,8 @@ async def _evaluate_listing(
                 await admin_bot.send_review_notification(bot_client, m.ADMIN_USER_ID, listing_dict)
         return
 
-    # Not a legitimate listing (spam / admin chatter / nonsense). PHOTO-1
-    # exception: a photo listing goes to manual review even when the AI
-    # dismisses the caption — the image may be the listing, and only the
-    # admin gets to decide that.
-    if not analysis.get("is_listing") and has_photo:
-        await db.run_async(db.update_listing_status, listing_id, "pending_review")
-        await db.run_async(
-            db.record_audit,
-            "photo_review",
-            listing_id,
-            detail="Photo listing routed for manual review (AI: not a listing)",
-        )
-        logger.info(
-            "Listing #%s has a photo; routed to pending_review despite AI verdict.",
-            listing_id,
-        )
-        if bot_client and m.ADMIN_USER_ID:
-            listing_dict = db.get_listing_by_id(listing_id)
-            if listing_dict:
-                listing_dict["supplier_username"] = supplier.get("channel_username")
-                listing_dict["_review_reason"] = "photo_review"
-                await admin_bot.send_review_notification(
-                    bot_client, m.ADMIN_USER_ID, listing_dict
-                )
-        return
+    # Not a legitimate listing (spam / admin chatter / nonsense) — skipped,
+    # photo or not: the caption decides, per Mahmoud's photo rule.
     if not analysis.get("is_listing"):
         await db.run_async(db.update_listing_status, listing_id, "skipped_filter")
         await db.run_async(db.log_skip, supplier_id, source_msg_id, "not_a_listing", raw_text)
@@ -444,6 +462,13 @@ async def _evaluate_listing(
 
     # Check category blocklist (Task 11)
     category_blocked = filters.check_category_blocked(raw_text, platform_name, m.BLOCKED_PLATFORM_CATEGORIES)
+    if category_blocked and has_photo:
+        await _skip_photo_listing(
+            bot_client, supplier, listing,
+            "skipped_filter", f"category_{category_blocked}",
+            f"category '{category_blocked}' blocked",
+        )
+        return
     if category_blocked:
         await db.run_async(db.update_listing_status, listing_id, "pending_review")
         await db.run_async(
