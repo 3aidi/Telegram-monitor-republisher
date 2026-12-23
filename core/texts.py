@@ -62,6 +62,13 @@ STATUS_TOTALS = (
 )
 STATUS_BY_SUPPLIER = "<b>By Source (today)</b>\n{suppliers}\n\n"
 STATUS_BY_REASON = "<b>Skip Breakdown</b>\n{reasons}"
+STATUS_AI = (
+    "\n\n<b>AI providers (since start)</b>\n"
+    "• Groq: <b>{groq_served}</b> served / <b>{groq_failed}</b> failed\n"
+    "• Gemini: <b>{gemini_served}</b> served / <b>{gemini_failed}</b> failed\n"
+    "• OpenRouter: <b>{openrouter_served}</b> served / "
+    "<b>{openrouter_failed}</b> failed"
+)
 STATUS_SUPPLIER_LINE = "• {name} — <b>{processed}</b> listings / <b>{published}</b> published / <b>{skipped}</b> skipped msgs"
 STATUS_REASON_LINE = "• {reason}: <b>{count}</b>"
 STATUS_NONE = "• None"

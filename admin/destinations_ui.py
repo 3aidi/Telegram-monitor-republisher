@@ -733,6 +733,27 @@ def _help_text() -> str:
     return ab.texts.HELP.format(destinations=ab.DESTINATIONS_BTN)
 
 
+def _ai_status_text() -> str:
+    """AI provider served/failed counters for Status; '' if unavailable."""
+    try:
+        import services.ai_rephraser as ai_rephraser
+
+        stats = ai_rephraser.provider_stats()
+    except Exception:
+        return ""
+
+    def _pair(name):
+        counts = list(stats.get(name) or [0, 0])[:2]
+        return (counts + [0, 0])[:2]
+
+    groq, gemini, openrouter = _pair("groq"), _pair("gemini"), _pair("openrouter")
+    return ab.texts.STATUS_AI.format(
+        groq_served=groq[0], groq_failed=groq[1],
+        gemini_served=gemini[0], gemini_failed=gemini[1],
+        openrouter_served=openrouter[0], openrouter_failed=openrouter[1],
+    )
+
+
 def _status_report_text() -> str:
     stats = ab.db.get_today_stats()
 
@@ -777,6 +798,7 @@ def _status_report_text() -> str:
         )
         + ab.texts.STATUS_BY_SUPPLIER.format(suppliers=supplier_text)
         + ab.texts.STATUS_BY_REASON.format(reasons=reason_text)
+        + _ai_status_text()
     )
     if ab.db.is_paused():
         msg = ab.texts.STATUS_PAUSED_BANNER + msg

@@ -42,7 +42,7 @@ if BaseSettings is not None:
         groq_max_tokens: int = Field(default=1024, alias="GROQ_MAX_TOKENS")
         groq_timeout: float = Field(default=15.0, alias="GROQ_TIMEOUT")
         groq_max_retries: int = Field(default=3, alias="GROQ_MAX_RETRIES")
-        groq_max_concurrency: int = Field(default=2, alias="GROQ_MAX_CONCURRENCY")
+        groq_max_concurrency: int = Field(default=4, alias="GROQ_MAX_CONCURRENCY")
         gemini_api_key: SecretStr = Field(
             default=SecretStr(""), alias="GEMINI_API_KEY"
         )
@@ -132,6 +132,13 @@ if BaseSettings is not None:
         healthcheck_interval_seconds: float = Field(
             default=300.0, alias="HEALTHCHECK_INTERVAL_SECONDS"
         )
+
+        @field_validator("groq_max_concurrency", mode="after")
+        @classmethod
+        def _clamp_groq_max_concurrency(cls, v):
+            # Same 1..8 clamp ai_rephraser applies: 0/negative would stall
+            # the semaphore, huge values would blow past provider limits.
+            return max(1, min(8, int(v)))
 
         @field_validator(
             "dedup_ignore_price",
