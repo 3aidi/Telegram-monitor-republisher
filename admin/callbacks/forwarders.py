@@ -12,6 +12,7 @@ logger = logging.getLogger("admin_bot")
 
 async def handle(bot, event, data_str):
     if data_str == "forwarders:view":
+        await event.answer()
         text, buttons = await ab._forwarders_menu_payload()
         await ab._message_delete_send(event, text, buttons=buttons, parse_mode="html")
         return True
@@ -21,6 +22,7 @@ async def handle(bot, event, data_str):
     # existing fwddel:<id> confirmation unchanged.
     picker_match = re.match(r"^fwdremove(?::page:(\d+))?$", data_str)
     if picker_match:
+        await event.answer()
         page = int(picker_match.group(1) or 0)
         text, buttons = await ab._forwarders_remove_picker_payload(page)
         await ab._message_delete_send(event, text, buttons=buttons, parse_mode="html")

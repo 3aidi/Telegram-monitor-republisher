@@ -168,6 +168,7 @@ async def _send_pending_page(event, bot, page: int = 0) -> None:
     The ``page`` argument is accepted for API compatibility with ``pend:page:N``
     callbacks but is ignored; the inbox always starts from the oldest item.
     """
+    await ab._answer_callback(event)
     total = ab.db.count_pending_listings()
     pending = ab.db.get_pending_listings(limit=1, offset=0)
     if not pending:

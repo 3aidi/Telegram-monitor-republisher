@@ -6,7 +6,9 @@ import re
 from typing import Dict, List, Optional, Tuple
 
 from telethon import Button
-from telethon.tl.types import PeerChannel, PeerChat
+from telethon.errors import MessageNotModifiedError
+from telethon.tl.custom.button import Button as _ReplyButton
+from telethon.tl.types import KeyboardButton, PeerChannel, PeerChat
 
 import admin_bot as ab
 
@@ -298,39 +300,103 @@ def _channel_view_buttons(listing: dict) -> List[List[object]]:
     return buttons
 
 
-async def _message_delete_send(
+async def _answer_callback(event) -> None:
+    """Answer a callback query once, immediately, so no spinner lingers.
+
+    No-op for non-callback events (no ``data``) and when the branch already
+    answered with a toast/alert (tracked by the wrapper in
+    ``admin_bot.handle_callback`` / Telethon's own ``_answered`` flag).
+    """
+    if not getattr(event, "data", None):
+        return
+    if getattr(event, "_callback_answered", False) or getattr(event, "_answered", False):
+        return
+    try:
+        await event.answer()
+    except Exception:
+        pass
+    finally:
+        # Mark after answering: the handle_callback wrapper checks this
+        # flag to dedupe, so setting it first would suppress the answer.
+        try:
+            event._callback_answered = True
+        except Exception:
+            pass
+
+
+def _has_reply_keyboard(buttons) -> bool:
+    """True when ``buttons`` is a reply keyboard (Button.text rows).
+
+    A reply keyboard cannot be attached by editing a message, so those
+    screens keep the delete+send path below.
+    """
+    for row in buttons or []:
+        for btn in row if isinstance(row, (list, tuple)) else [row]:
+            if isinstance(btn, (_ReplyButton, KeyboardButton)):
+                return True
+    return False
+
+
+async def _message_edit_in_place(
     event,
     text: str,
     buttons=None,
     parse_mode: str = "markdown",
     formatting_entities: Optional[list] = None,
-) -> None:
-    """Delete the tapped message and send a fresh one in its place.
+) -> Optional[int]:
+    """Show the next admin screen by editing the tapped message in place.
 
-    Keeps the admin chat clean: menu/section navigation and button actions stop
-    editing-in-place (which left every old screen sitting in the chat forever)
-    and instead replace the tapped message with a fresh one. Both steps are
-    best-effort; a deleted source or blocked send degrades gracefully.
+    Menu/section navigation and button actions reuse the same message
+    instead of deleting it and sending a fresh one, so the chat does not
+    churn and the admin keeps their place. The callback is answered first
+    (no spinner). ``MessageNotModifiedError`` (re-tapping the screen that
+    is already shown) is swallowed. Any other edit failure -- message too
+    old, media mismatch, reply-keyboard buttons that an edit cannot
+    carry -- falls back to delete+send. Returns the id of the message now
+    showing the screen (the tapped id when edited), or None.
     """
+    await _answer_callback(event)
+    send_buttons = buttons if buttons else None
+    if not _has_reply_keyboard(send_buttons):
+        try:
+            if formatting_entities:
+                await event.edit(
+                    text, buttons=send_buttons, formatting_entities=formatting_entities
+                )
+            else:
+                await event.edit(text, buttons=send_buttons, parse_mode=parse_mode)
+            return getattr(event, "message_id", None)
+        except MessageNotModifiedError:
+            return getattr(event, "message_id", None)
+        except Exception:
+            logger.info(
+                "Edit-in-place failed; falling back to delete+send", exc_info=True
+            )
     try:
         await event.delete()
     except Exception:
         pass
-    send_buttons = buttons if buttons else None
     try:
         if formatting_entities:
             try:
-                await event.client.send_message(
+                sent = await event.client.send_message(
                     ab.ADMIN_USER_ID, text, buttons=send_buttons, formatting_entities=formatting_entities
                 )
-                return
+                return getattr(sent, "id", None)
             except Exception:
                 pass
-        await event.client.send_message(
+        sent = await event.client.send_message(
             ab.ADMIN_USER_ID, text, buttons=send_buttons, parse_mode=parse_mode
         )
+        return getattr(sent, "id", None)
     except Exception:
-        logger.exception("Failed to send fresh message after delete-and-refresh")
+        logger.exception("Failed to send fresh message after edit fallback")
+        return None
+
+
+# Back-compat alias: existing call sites keep working; the behaviour is
+# now edit-in-place with a delete+send fallback (see above).
+_message_delete_send = _message_edit_in_place
 
 
 def _listing_action_buttons(listing: dict) -> List[List[object]]:

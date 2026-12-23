@@ -37,7 +37,7 @@ class TestAdminUxReorg(unittest.TestCase):
             os.remove(UX_DB)
 
     def _sent_texts(self):
-        return [m["text"] for m in self.bot.sent]
+        return [m["text"] for m in self.bot.sent + self.bot.edited]
 
     def test_start_is_dashboard_help_is_separate(self):
         async def _run():
@@ -256,7 +256,7 @@ class TestUiRedesign(unittest.TestCase):
 
         async def _run():
             await _dispatch_callback(self.bot, "fwdremove", ADMIN)
-            sent = self.bot.sent[-1]
+            sent = self.bot.edited[-1]
             self.assertIn("Remove Account", sent["text"])
             self.assertTrue(
                 any(
@@ -367,7 +367,7 @@ class TestUiRedesign(unittest.TestCase):
 
         async def _run():
             await _dispatch_callback(self.bot, "headerremove", ADMIN)
-            sent = self.bot.sent[-1]
+            sent = self.bot.edited[-1]
             self.assertIn("Tap a number", sent["text"])
             self.assertTrue(any(
                 b.data.decode().startswith("delheader:")

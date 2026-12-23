@@ -25,6 +25,7 @@ async def handle(bot, event, data_str):
         return True
 
     if data_str == "menu:destinations":
+        await event.answer()
         destinations = await ab.db.run_async(ab.db.get_destination_health)
         text = ab._destinations_menu_text(destinations)
         await ab._message_delete_send(
@@ -212,28 +213,21 @@ async def handle(bot, event, data_str):
             text, buttons = ab._published_digest(rows, 0, ab.db.count_published_listings())
             await ab._message_delete_send(event, text, buttons=buttons, parse_mode="markdown")
             return True
+        await event.answer()
         return True
 
     if data_str == "published:search":
         ab._wizard_state[ab.ADMIN_USER_ID] = {"step": "post_search"}
-        try:
-            sent = await event.client.send_message(
-                ab.ADMIN_USER_ID,
-                ab.texts.SEARCH_PROMPT,
-                buttons=[Button.inline(ab.texts.BTN_CANCEL, data="wiz:cancel")],
-                parse_mode="markdown",
-            )
-            prompt_id = getattr(sent, "id", None)
-            if prompt_id:
-                state = dict(ab._wizard_state.get(ab.ADMIN_USER_ID) or {})
-                state["prompt_message_id"] = prompt_id
-                ab._wizard_state[ab.ADMIN_USER_ID] = state
-        except Exception:
-            logger.exception("Failed to send post search prompt")
-        try:
-            await event.delete()
-        except Exception:
-            pass
+        prompt_id = await ab._message_edit_in_place(
+            event,
+            ab.texts.SEARCH_PROMPT,
+            buttons=[Button.inline(ab.texts.BTN_CANCEL, data="wiz:cancel")],
+            parse_mode="markdown",
+        )
+        if prompt_id:
+            state = dict(ab._wizard_state.get(ab.ADMIN_USER_ID) or {})
+            state["prompt_message_id"] = prompt_id
+            ab._wizard_state[ab.ADMIN_USER_ID] = state
         return True
 
     if data_str == "wiz:cancel":
@@ -247,16 +241,11 @@ async def handle(bot, event, data_str):
         if edit_cancelled:
             ab._drafts.pop(wiz["listing_id"], None)
         await event.answer(ab.texts.CANCELLED)
-        # Replace the prompt in place so its buttons don't stay live-looking.
-        try:
-            await event.edit(
-                ab.texts.CANCELLED, buttons=ab._home_button_row(), parse_mode="markdown"
-            )
-        except Exception:
-            try:
-                await event.delete()
-            except Exception:
-                pass
+        # Replace the prompt in place so its buttons don't stay live-looking
+        # (delete+send fallback inside the helper if the edit fails).
+        await ab._message_edit_in_place(
+            event, ab.texts.CANCELLED, buttons=ab._home_button_row(), parse_mode="markdown"
+        )
         if edit_cancelled:
             try:
                 await event.client.send_message(
