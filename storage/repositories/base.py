@@ -34,11 +34,13 @@ DEFAULT_DB_PATH = os.environ.get("DB_PATH", "monitor.db")
 # v13: received-listing crash recovery (listings.received_at) + post_counter.
 # v14: forwarder accounts pool (forward_accounts).
 # v15: forwardings.forwarded_by — which forwarder account sent each copy.
+# v16: listings.manual_override — admin override of publish-time dedup.
+# v17: listings.publish_retry_at — poison-row backoff for approved publishes.
 # ---------------------------------------------------------------------------
 # NOTE: user_version reached 11 in production before SCHEMA_VERSION tracked it, so
 # the marker here is deliberately bumped PAST every version that has ever been
 # written to a real database. Never reuse a number a live DB may already carry.
-SCHEMA_VERSION = 15
+SCHEMA_VERSION = 17
 
 # Columns added in schema v1 to an existing (v0) listings table.
 V1_LISTING_COLUMNS = {
@@ -168,6 +170,7 @@ def init_db(db_path: Optional[str] = None) -> None:
                 intent TEXT,
                 received_at TEXT,
                 manual_override INTEGER NOT NULL DEFAULT 0,
+                publish_retry_at TEXT,
                 FOREIGN KEY(supplier_id) REFERENCES suppliers(id)
             );
             """
@@ -718,10 +721,23 @@ def _migrate(conn: sqlite3.Connection) -> None:
     if version < 16:
         cursor.execute("PRAGMA user_version = 16")
 
+    # v17: listings.publish_retry_at — when a failed approved publish may be
+    # retried. One poison approved row used to raise inside the worker loop
+    # every second and stall every listing behind it; now failures back off
+    # exponentially and quarantine after a bounded number of attempts.
+    # Unconditional + idempotent, same MIGRATION-1 reasoning as v12/v15/v16.
+    _v17_listings_info = cursor.execute("PRAGMA table_info(listings)").fetchall()
+    if _v17_listings_info:
+        _v17_cols = {r["name"] for r in _v17_listings_info}
+        if "publish_retry_at" not in _v17_cols:
+            cursor.execute("ALTER TABLE listings ADD COLUMN publish_retry_at TEXT")
+    if version < 17:
+        cursor.execute("PRAGMA user_version = 17")
+
 # Schema objects the running code depends on. Used by verify_schema() so a
 # diverged database is reported loudly at startup instead of failing later
 # inside a worker, where the traceback is easy to miss.
-_REQUIRED_LISTINGS_COLUMNS = ("hold_until", "duplicate_of", "header_id", "received_at", "manual_override")
+_REQUIRED_LISTINGS_COLUMNS = ("hold_until", "duplicate_of", "header_id", "received_at", "manual_override", "publish_retry_at")
 
 def verify_schema(db_path: str = None) -> list:
     """Return the list of required columns missing from `listings` (empty = ok).

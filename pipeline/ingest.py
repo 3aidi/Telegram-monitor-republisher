@@ -410,6 +410,7 @@ async def forwarding_worker(
     stop_event: asyncio.Event,
     interval: float = None,
     forward_client: Optional[TelegramClient] = None,
+    bot_client: Optional[TelegramClient] = None,
 ) -> None:
     """Background loop draining the persistent destination-forward queue.
 
@@ -421,7 +422,7 @@ async def forwarding_worker(
     interval = m.FORWARD_WORKER_INTERVAL if interval is None else interval
     while not stop_event.is_set():
         try:
-            await m._drain_forward_queue(client, forward_client)
+            await m._drain_forward_queue(client, forward_client, bot_client=bot_client)
         except asyncio.CancelledError:
             raise
         except Exception:

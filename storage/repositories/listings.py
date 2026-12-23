@@ -287,6 +287,74 @@ def mark_listing_failed(
             ((error_message or "")[:500], now_iso, listing_id),
         )
 
+def record_approved_publish_failure(
+    listing_id: int,
+    error_message: str,
+    max_attempts: int = 5,
+    base_seconds: int = 30,
+    cap_seconds: int = 3600,
+    db_path: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Bounded retry/backoff for one approved listing that failed to publish.
+
+    Increments the attempt count and either returns the row to 'approved'
+    with an exponential ``publish_retry_at`` backoff (30s, 60s, 120s, ...
+    capped), or — once ``max_attempts`` is reached — quarantines it in the
+    terminal 'failed' queue so it can never stall the publish queue again.
+    Rows that already published or left the approved/publishing states are
+    untouched. Returns ``{recorded, attempts, quarantined, retry_at}``.
+    """
+    now = datetime.now(timezone.utc)
+    now_iso = now.isoformat()
+    with db_session(db_path) as conn:
+        row = conn.execute(
+            "SELECT status, retry_count, published_message_id FROM listings WHERE id = ?",
+            (listing_id,),
+        ).fetchone()
+        if (
+            row is None
+            or row["published_message_id"] is not None
+            or row["status"] not in ("approved", "publishing")
+        ):
+            return {
+                "recorded": False,
+                "attempts": int(row["retry_count"]) if row else 0,
+                "quarantined": False,
+                "retry_at": None,
+            }
+        attempts = int(row["retry_count"] or 0) + 1
+        quarantined = attempts >= max(1, int(max_attempts))
+        if quarantined:
+            retry_at = None
+            status = "failed"
+            last_error = (
+                f"quarantined after {attempts} publish attempts: {error_message or ''}"
+            )[:500]
+        else:
+            delay = min(
+                max(1, int(base_seconds)) * (2 ** (attempts - 1)),
+                max(1, int(cap_seconds)),
+            )
+            retry_at = (now + timedelta(seconds=delay)).isoformat()
+            status = "approved"
+            last_error = (error_message or "")[:500]
+        cur = conn.execute(
+            """
+            UPDATE listings
+            SET status = ?, retry_count = ?, last_error = ?,
+                publish_retry_at = ?, updated_at = ?
+            WHERE id = ? AND status IN ('approved', 'publishing')
+              AND published_message_id IS NULL
+            """,
+            (status, attempts, last_error, retry_at, now_iso, listing_id),
+        )
+        return {
+            "recorded": cur.rowcount > 0,
+            "attempts": attempts,
+            "quarantined": quarantined and cur.rowcount > 0,
+            "retry_at": retry_at,
+        }
+
 def get_listing_by_source(
     supplier_id: Optional[int],
     source_message_id: int,
@@ -869,7 +937,13 @@ def get_unpublished_listings(
 def get_approved_listings_to_publish(
     limit: int = 10, db_path: Optional[str] = None
 ) -> List[Dict[str, Any]]:
-    """Listings approved by admin that still need publishing (never double-publish)."""
+    """Listings approved by admin that still need publishing (never double-publish).
+
+    Rows in poison-row backoff (``publish_retry_at`` in the future) are
+    excluded, so one repeatedly failing approved listing can neither hot-loop
+    every worker tick nor block the listings queued behind it.
+    """
+    now_iso = datetime.now(timezone.utc).isoformat()
     query = """
         SELECT l.*, s.channel_username as supplier_username,
                s.display_name as supplier_display_name
@@ -877,11 +951,12 @@ def get_approved_listings_to_publish(
         LEFT JOIN suppliers s ON l.supplier_id = s.id
         WHERE l.status = 'approved'
           AND l.published_message_id IS NULL
+          AND (l.publish_retry_at IS NULL OR l.publish_retry_at <= ?)
         ORDER BY l.id ASC
         LIMIT ?
     """
     with db_session(db_path) as conn:
-        rows = conn.execute(query, (limit,)).fetchall()
+        rows = conn.execute(query, (now_iso, limit)).fetchall()
         return [dict(row) for row in rows]
 
 def claim_listing_for_publish(
@@ -927,6 +1002,7 @@ def claim_listing_for_publish(
             UPDATE listings
             SET status = 'publishing',
                 post_number = ?,
+                publish_retry_at = NULL,
                 updated_at = ?
             WHERE id = ?
               AND status IN ('approved', 'pending_approval', 'pending_review', 'claimed', 'received')
