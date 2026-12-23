@@ -254,7 +254,7 @@ class TestForwardingReliability(unittest.TestCase):
         good_id = self._add_approved(db_path, "healthy listing body")
         bot = _Bot()
 
-        async def fake_publish(client, text, entities):
+        async def fake_publish(client, text, entities, listing=None):
             if "POISON" in text:
                 raise RuntimeError("render exploded")
             return 4242

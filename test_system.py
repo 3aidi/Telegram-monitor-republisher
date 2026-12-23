@@ -26,6 +26,7 @@ from tests.test_ai_speed import (  # noqa: F401
     TestPromptInvariants,
     TestProviderCountersOnStatus,
 )
+from tests.test_photos import TestPhotoReview  # noqa: F401
 from tests.test_forwarding_reliability import TestForwardingReliability  # noqa: F401
 
 if __name__ == "__main__":

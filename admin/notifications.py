@@ -10,6 +10,7 @@ from typing import List, Optional, Tuple
 from telethon import Button, TelegramClient
 
 import admin_bot as ab
+import pipeline.photos as photos
 
 logger = logging.getLogger("admin_bot")
 
@@ -17,6 +18,76 @@ logger = logging.getLogger("admin_bot")
 def _plain(html_text: str) -> str:
     """Strip HTML tags for the plain-text fallback send (parse_mode=None)."""
     return _html.unescape(re.sub(r"<[^>]+>", "", html_text))
+
+async def _send_listing_card(
+    bot_client: TelegramClient,
+    admin_id: int,
+    listing: dict,
+    text: str,
+    buttons=None,
+    parse_mode: Optional[str] = "html",
+) -> None:
+    """Send one admin card, with the listing's photo(s) when it has any.
+
+    PHOTO-1: the admin must SEE the image before approving. The bot is a
+    different account from the one monitoring suppliers (and may not be in
+    the supplier chat), so the stored media reference is not reliable for
+    it — bytes are downloaded through the user client and sent by the bot.
+
+    Single photo: the card text rides as the photo caption with its
+    buttons, one message. Album (or a card too long for a caption): the
+    photos go first, then the card with its buttons — albums cannot carry
+    buttons at all. If the photo cannot be loaded, the card still sends,
+    with a loud warning to check the source before approving.
+    """
+    refs = photos.listing_photo_refs(listing)
+    if not refs:
+        await bot_client.send_message(
+            admin_id, text, buttons=buttons, parse_mode=parse_mode
+        )
+        return
+
+    note = ab.texts.REVIEW_PHOTO_NOTE.format(count=len(refs))
+    user_client = ab.user_client_ref
+    blobs = []
+    if user_client is not None:
+        try:
+            blobs = await photos.download_photo_bytes(user_client, listing, refs)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception(
+                "Could not download photo(s) for listing #%s", listing.get("id")
+            )
+    if not blobs:
+        await bot_client.send_message(
+            admin_id,
+            f"{text}\n\n{ab.texts.REVIEW_PHOTO_LOAD_FAIL}",
+            buttons=buttons,
+            parse_mode=parse_mode,
+        )
+        return
+
+    card_text = f"{text}\n\n{note}"
+    if len(blobs) == 1 and len(card_text) <= photos.CAPTION_LIMIT:
+        await bot_client.send_file(
+            admin_id,
+            blobs[0],
+            caption=card_text,
+            buttons=buttons,
+            parse_mode=parse_mode,
+        )
+        return
+    # Album / long card: photos first (short caption), then the card.
+    await bot_client.send_file(
+        admin_id,
+        blobs if len(blobs) > 1 else blobs[0],
+        caption=note,
+        parse_mode=None,
+    )
+    await bot_client.send_message(
+        admin_id, text, buttons=buttons, parse_mode=parse_mode
+    )
 
 async def send_approval_prompt(
     bot_client: TelegramClient,
@@ -83,7 +154,7 @@ async def send_approval_prompt(
 
     send_buttons = buttons if buttons else None
     try:
-        await bot_client.send_message(admin_id, text, buttons=send_buttons, parse_mode="html")
+        await _send_listing_card(bot_client, admin_id, listing, text, send_buttons)
         logger.info("Sent approval prompt for listing #%s to admin %s", listing_id, admin_id)
     except Exception:
         try:
@@ -137,7 +208,7 @@ async def send_review_notification(
 
     send_buttons = buttons if buttons else None
     try:
-        await bot_client.send_message(admin_id, text, buttons=send_buttons, parse_mode="html")
+        await _send_listing_card(bot_client, admin_id, listing, text, send_buttons)
         logger.info("Sent review notification for listing #%s to admin %s", listing_id, admin_id)
     except Exception:
         try:

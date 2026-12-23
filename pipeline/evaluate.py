@@ -13,6 +13,7 @@ import services.ai_rephraser as ai_rephraser
 import storage.db as db
 import pipeline.filters as filters
 import pipeline.parser as parser
+import pipeline.photos as photos
 from pipeline import rules
 
 import main as m
@@ -44,6 +45,8 @@ def deterministic_fallback_publish_ok(
     raw_text: str = "",
     rendered_body: str = "",
     platform: Optional[str] = None,
+    category_blocked: Optional[str] = None,
+    has_photo: bool = False,
 ) -> bool:
     """Gate the deterministic AI-down fallback auto-publish.
 
@@ -60,7 +63,11 @@ def deterministic_fallback_publish_ok(
     """
     if not m.FALLBACK_AUTOPUBLISH or not m.DETERMINISTIC_FALLBACK:
         return False
-    if paused or risky_keyword or has_payment_proof or not body_ok or not has_clear_signal:
+    # PHOTO-1: a photo is never auto-published, fallback included — nobody
+    # has looked at the image yet.
+    if has_photo:
+        return False
+    if paused or risky_keyword or has_payment_proof or not body_ok or not has_clear_signal or category_blocked:
         return False
     if not filters.detect_buy_intent(raw_text):
         return False
@@ -82,6 +89,7 @@ def auto_publish_ok(
     rendered_body: Optional[Any] = None,
     risky_keyword: Optional[str] = None,
     category_blocked: Optional[str] = None,
+    has_photo: bool = False,
 ) -> bool:
     """Gate automatic publishing for valid listings (both buy and sell).
 
@@ -93,7 +101,11 @@ def auto_publish_ok(
     - No blocked/risky keywords
     - No category blocklist hit
     - For buy intent: satisfies buyer framing if rendered_body given
+    - No photo (PHOTO-1): a photo listing always waits for a human to look
+      at the image, however clean its caption is
     """
+    if has_photo:
+        return False
     if paused or not body_ok or has_payment_proof or risky_keyword or category_blocked:
         return False
     if intent == "buy":
@@ -132,6 +144,11 @@ async def _evaluate_listing(
         "display_name": listing.get("supplier_display_name"),
     }
     media_only = raw_text.startswith(m.MEDIA_ONLY_MARKER)
+    # PHOTO-1: any listing carrying a photo is manual-review-only. The
+    # caption still runs through the normal analysis below so the pending
+    # card and the approved post carry the AI-rewritten body — only the
+    # auto-publish decision is taken away.
+    has_photo = photos.listing_has_photo(listing)
     m._mark_activity()
 
     # Media-only posts have no analyzable text: skip fingerprint/AI entirely and
@@ -167,7 +184,7 @@ async def _evaluate_listing(
     # Step 1.5 (optional): cheap chatter pre-filter. Obvious non-listings
     # (rule posts, admin pins, welcome greetings, bot tests) never reach the AI
     # model, saving quota for real ads. Conservative: any listing signal vetoes.
-    if m.PRE_FILTER_CHATTER:
+    if m.PRE_FILTER_CHATTER and not has_photo:
         chatter_reason = filters.obvious_non_listing(raw_text)
         if chatter_reason == filters.REASON_CHATTER:
             await db.run_async(db.update_listing_status, listing_id, f"skipped_{chatter_reason}")
@@ -253,6 +270,7 @@ async def _evaluate_listing(
             category_blocked=filters.check_category_blocked(
                 raw_text, fb_platform, m.BLOCKED_PLATFORM_CATEGORIES
             ),
+            has_photo=has_photo,
         ):
             content_lines = fb_lines
             post_number = await db.run_async(db.next_post_number)
@@ -269,7 +287,7 @@ async def _evaluate_listing(
                     source_text=raw_text,
                 )
                 try:
-                    published_msg_id = await m.publish_to_destination(client, out_text, entities)
+                    published_msg_id = await m.publish_to_destination(client, out_text, entities, listing=listing)
                     await db.run_async(
                         db.update_listing_status,
                         listing_id=listing_id,
@@ -324,9 +342,13 @@ async def _evaluate_listing(
 
         # Fallback could not auto-publish: route to pending_approval with proper category
         review_reason = (
-            "blocked_keyword"
-            if risky_keyword
-            else ("unknown_platform" if not fb_platform else "manual_review")
+            "photo_review"
+            if has_photo
+            else (
+                "blocked_keyword"
+                if risky_keyword
+                else ("unknown_platform" if not fb_platform else "manual_review")
+            )
         )
         reason_detail = (
             f"blocked-keyword screen: {risky_keyword}"
@@ -370,7 +392,31 @@ async def _evaluate_listing(
                 await admin_bot.send_review_notification(bot_client, m.ADMIN_USER_ID, listing_dict)
         return
 
-    # Not a legitimate listing (spam / admin chatter / nonsense)
+    # Not a legitimate listing (spam / admin chatter / nonsense). PHOTO-1
+    # exception: a photo listing goes to manual review even when the AI
+    # dismisses the caption — the image may be the listing, and only the
+    # admin gets to decide that.
+    if not analysis.get("is_listing") and has_photo:
+        await db.run_async(db.update_listing_status, listing_id, "pending_review")
+        await db.run_async(
+            db.record_audit,
+            "photo_review",
+            listing_id,
+            detail="Photo listing routed for manual review (AI: not a listing)",
+        )
+        logger.info(
+            "Listing #%s has a photo; routed to pending_review despite AI verdict.",
+            listing_id,
+        )
+        if bot_client and m.ADMIN_USER_ID:
+            listing_dict = db.get_listing_by_id(listing_id)
+            if listing_dict:
+                listing_dict["supplier_username"] = supplier.get("channel_username")
+                listing_dict["_review_reason"] = "photo_review"
+                await admin_bot.send_review_notification(
+                    bot_client, m.ADMIN_USER_ID, listing_dict
+                )
+        return
     if not analysis.get("is_listing"):
         await db.run_async(db.update_listing_status, listing_id, "skipped_filter")
         await db.run_async(db.log_skip, supplier_id, source_msg_id, "not_a_listing", raw_text)
@@ -442,6 +488,7 @@ async def _evaluate_listing(
         rendered_body=temp_rendered,
         risky_keyword=filters.contains_blocked_keyword(raw_text),
         category_blocked=category_blocked,
+        has_photo=has_photo,
     )
 
     if listing_auto_ok:
@@ -469,7 +516,7 @@ async def _evaluate_listing(
         )
 
         try:
-            published_msg_id = await m.publish_to_destination(client, our_text, entities)
+            published_msg_id = await m.publish_to_destination(client, our_text, entities, listing=listing)
             await db.run_async(
                 db.update_listing_status,
                 listing_id=listing_id,
@@ -503,7 +550,15 @@ async def _evaluate_listing(
         # Not auto-publishable (unclassified, neutral, weak body, paused, or risk flagged)
         # -> route to manual approval queue with the exact reason attached.
         gate_reason = None
-        if await db.run_async(db.is_paused):
+        if has_photo:
+            gate_reason = "photo_review"
+            await db.run_async(
+                db.record_audit,
+                "photo_review",
+                listing_id,
+                detail="Photo listing routed for manual review",
+            )
+        elif await db.run_async(db.is_paused):
             gate_reason = "system_paused"
         elif filters.detect_payment_proof(raw_text):
             gate_reason = "payment_proof"
@@ -554,14 +609,36 @@ async def process_edited_message(
         logger.debug("Edit on unindexed source message %s; ignoring", source_msg_id)
         return
 
-    stored_raw = existing.get("raw_text") or ""
-    # Idempotent: ignore edit events whose text hash equals stored raw_text hash
-    if hashlib.sha256(raw_text.encode("utf-8")).hexdigest() == hashlib.sha256(stored_raw.encode("utf-8")).hexdigest():
-        logger.debug("Edit event text hash equals stored raw_text hash for msg %s; ignoring", source_msg_id)
-        return
-
     listing_id = existing["id"]
     status = existing.get("status")
+
+    # PHOTO-1: an edit can add/replace a photo (caption unchanged), so this
+    # runs BEFORE the text-hash idempotency return below. Record the
+    # reference so re-evaluation gates it to manual review and the pending
+    # card can show it. (A published post is not rewritten with a photo
+    # here — that stays a text edit, as before.)
+    edit_photo_ref = photos.extract_photo_ref(msg)
+    photo_added = False
+    if edit_photo_ref and status != "published":
+        refs = photos.listing_photo_refs(existing)
+        if not any(r.get("id") == edit_photo_ref["id"] for r in refs):
+            refs.append(edit_photo_ref)
+            await db.run_async(
+                db.set_listing_photo_refs,
+                listing_id,
+                photos.serialize_photo_refs(refs),
+                getattr(msg, "grouped_id", None),
+            )
+            existing["photo_refs"] = photos.serialize_photo_refs(refs)
+            photo_added = True
+
+    stored_raw = existing.get("raw_text") or ""
+    # Idempotent: ignore edit events whose text hash equals stored raw_text
+    # hash — unless the edit just added a photo to a pending listing, which
+    # must be re-evaluated so it cannot slip through a prior decision.
+    if not photo_added and hashlib.sha256(raw_text.encode("utf-8")).hexdigest() == hashlib.sha256(stored_raw.encode("utf-8")).hexdigest():
+        logger.debug("Edit event text hash equals stored raw_text hash for msg %s; ignoring", source_msg_id)
+        return
 
     # If the listing is still held: update raw_text, recompute fingerprint, keep original hold_until
     if status == "held":

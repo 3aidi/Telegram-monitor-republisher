@@ -455,7 +455,7 @@ async def _publish_one_approved(
     # PublishError / unexpected errors propagate to the worker's per-listing
     # isolation handler, which applies bounded retry/backoff and quarantine
     # instead of failing the listing terminally on the first bad tick.
-    published_msg_id = await m.publish_to_destination(client, out_text, entities)
+    published_msg_id = await m.publish_to_destination(client, out_text, entities, listing=listing)
 
     try:
         await db.run_async(

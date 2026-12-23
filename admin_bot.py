@@ -381,6 +381,7 @@ from core.runtime import (  # noqa: F401  (re-exported for handlers)
 # crash when a submodule is imported first. Names resolve on first access.
 _LAZY_REEXPORTS = {
     "send_approval_prompt": ("admin.notifications", "send_approval_prompt"),
+    "_send_listing_card": ("admin.notifications", "_send_listing_card"),
     "send_review_notification": ("admin.notifications", "send_review_notification"),
     "send_edit_rejected_alert": ("admin.notifications", "send_edit_rejected_alert"),
     "send_published_alert": ("admin.notifications", "send_published_alert"),

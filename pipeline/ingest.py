@@ -10,6 +10,7 @@ from telethon import TelegramClient
 
 import storage.db as db
 import pipeline.parser as parser
+import pipeline.photos as photos
 import core.texts as texts
 
 import main as m
@@ -596,6 +597,11 @@ async def _process_supplier_message(
     source_msg_id = getattr(msg, "id", None)
     raw_text = msg.text or ""
     has_media = bool(getattr(msg, "media", None))
+    # PHOTO-1: capture the photo reference at ingest. The row stores only
+    # the Telegram media reference (id/access_hash/file_reference); the
+    # photo itself is re-sent by reference on approve, never downloaded.
+    photo_ref = photos.extract_photo_ref(msg)
+    grouped_id = getattr(msg, "grouped_id", None)
 
     # Media-only posts (screenshot/image ads with no caption) must never be
     # silently dropped: they are routed to manual review so the admin can see
@@ -620,6 +626,55 @@ async def _process_supplier_message(
             existing.get("status"),
         )
         return
+
+    # PHOTO-1 albums: every album item is its own message sharing a
+    # grouped_id, usually with the caption on ONE item. The first item
+    # creates the listing; siblings are absorbed into it (their photo joins
+    # photo_refs) instead of becoming separate captionless listings the
+    # admin would have to approve one by one. Absorption is idempotent, so
+    # re-deliveries/backfill of an absorbed sibling are harmless.
+    if photo_ref and grouped_id:
+        album = db.get_listing_by_grouped(supplier_id, grouped_id)
+        if album is not None:
+            await db.run_async(db.append_listing_photo_ref, album["id"], photo_ref)
+            # Caption on a later item: the first item created a media-only
+            # listing. Adopt the caption so the pending card (and the
+            # approved post) carries the real text, not the marker. Only
+            # while the listing is still undecided — a published/skipped
+            # album is never rewritten under the admin.
+            if (
+                not media_only
+                and (album.get("raw_text") or "").startswith(m.MEDIA_ONLY_MARKER)
+                and album.get("status")
+                in ("held", "claimed", "pending_review", "pending_approval")
+            ):
+                await db.run_async(db.update_listing_raw_text, album["id"], raw_text)
+                await db.run_async(
+                    db.update_listing_content,
+                    album["id"],
+                    clean_text=parser.strip_all_emoji(raw_text),
+                )
+                caption_price, _ = parser.extract_price(raw_text)
+                await db.run_async(
+                    db.set_listing_fingerprint,
+                    album["id"],
+                    raw_text,
+                    price=caption_price,
+                )
+                logger.info(
+                    "Album listing #%s adopted caption from sibling message %s.",
+                    album["id"],
+                    source_msg_id,
+                )
+            logger.info(
+                "Album photo from message %s absorbed into listing #%s "
+                "(grouped_id %s, status=%s).",
+                source_msg_id,
+                album["id"],
+                grouped_id,
+                album.get("status"),
+            )
+            return
 
     logger.info(
         "Incoming message %s from supplier %s (chat_id: %s)",
@@ -665,6 +720,8 @@ async def _process_supplier_message(
             clean_text=fallback_clean_text,
             fingerprint=fingerprint,
             hold_until=hold_until,
+            photo_refs=photos.serialize_photo_refs([photo_ref] if photo_ref else []),
+            grouped_id=grouped_id if photo_ref else None,
         )
         m.wake_held_worker()
     except Exception as exc:

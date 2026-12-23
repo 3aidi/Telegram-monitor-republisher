@@ -10,6 +10,7 @@ from telethon import TelegramClient
 import admin_bot
 import storage.db as db
 import pipeline.filters as filters
+import pipeline.photos as photos
 import services.publish_guard as publish_guard
 import services.forwarding_health as forwarding_health
 import core.texts as texts
@@ -60,7 +61,7 @@ async def _handle_unclaimed_auto_publish(
 
 
 async def publish_to_destination(
-    client: TelegramClient, text: str, entities: list
+    client: TelegramClient, text: str, entities: list, listing: Optional[dict] = None
 ) -> int:
     """
     Send a message to DEST_CHANNEL with retry/backoff.
@@ -81,9 +82,21 @@ async def publish_to_destination(
     dest_peer = db.to_peer_reference(m.get_dest_channel())
     for attempt in range(1, m.PUBLISH_MAX_RETRIES + 1):
         try:
-            sent = await client.send_message(dest_peer, text, formatting_entities=entities)
+            # PHOTO-1: a listing with photo(s) publishes WITH them (caption
+            # post, or photo(s)+text past the caption limit). Extra album/
+            # photo message ids are stored on the row so forwarding and
+            # SOLD cleanup cover every copy.
+            sent_id, extra_photo_ids = await photos.send_post_with_photos(
+                client, dest_peer, text, entities, listing
+            )
+            if extra_photo_ids and listing and listing.get("id"):
+                await db.run_async(
+                    db.set_published_photo_message_ids,
+                    listing["id"],
+                    extra_photo_ids,
+                )
             m._mark_publish()
-            return sent.id
+            return sent_id
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -244,9 +257,19 @@ async def enqueue_destination_forwardings(
     dest_chan = m.get_dest_channel()
     if not dest_chan:
         return 0
-    enqueued = await db.run_async(
-        db.queue_forwarding, listing_id, dest_chan, published_msg_id
-    )
+    # PHOTO-1: album/overflow photo messages forward too, so destination
+    # groups receive the photo(s), not just the caption/text post.
+    listing = db.get_listing_by_id(listing_id)
+    message_ids = [published_msg_id] + [
+        extra_id
+        for extra_id in db.get_published_photo_message_ids(listing)
+        if extra_id != published_msg_id
+    ]
+    enqueued = 0
+    for message_id in message_ids:
+        enqueued += await db.run_async(
+            db.queue_forwarding, listing_id, dest_chan, message_id
+        )
     m.wake_forward_worker()
     return enqueued
 

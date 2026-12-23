@@ -76,6 +76,8 @@ STATUS_PAUSED_BANNER = "🟡 <b>Paused</b> — Auto-publishing stopped\n\n"
 
 # ═══════════════════════════ REVIEW CARD (PENDING) ═══════════════════════════
 REASONS = {
+    "photo_review": "📷 Photo — Verify",
+    "media_only": "📷 Photo — No Caption",
     "unknown_platform": "Platform Unidentified",
     "manual_review": "Manual Review",
     "blocked_keyword": "Keyword Screen — Verify",
@@ -98,6 +100,8 @@ REVIEW_CARD = (
     "<i>{actions}</i>"
 )
 REVIEW_PLATFORM_NONE = "—"
+REVIEW_PHOTO_NOTE = "📷 {count} photo(s) attached — check the image before approving."
+REVIEW_PHOTO_LOAD_FAIL = "⚠️ 📷 Photo could not be loaded — open Source ↗ and check it before approving."
 REVIEW_POS_REMAINING = "{remaining} remaining"
 NO_PENDING = "🟢 Nothing pending."
 NO_PENDING_PAGE = "🟢 No listings pending approval right now."
@@ -412,6 +416,15 @@ HEADER_STRAY = (
 )
 HEADER_SAVE_FAIL = "❌ Could not save header. Try again."
 HEADER_SAVED = "✅ Header saved ({n} in pool).\nTap a number to preview before deleting."
+# Custom-emoji toggle on the Headers screen: premium custom emoji only render
+# for Telegram Premium viewers, so OFF swaps the header for plain "WTB".
+HEADERS_CUSTOM_EMOJI_ON = "Custom Emoji: 🟢 ON"
+HEADERS_CUSTOM_EMOJI_OFF = "Custom Emoji: 🔴 OFF"
+HEADERS_CUSTOM_EMOJI_STATUS_ON = "Custom Emoji: 🟢 ON — posts use the saved custom-emoji header."
+HEADERS_CUSTOM_EMOJI_STATUS_OFF = "Custom Emoji: 🔴 OFF — posts use plain WTB, no custom emoji."
+HEADERS_CUSTOM_EMOJI_ANSWER_ON = "🟢 Custom emoji ON"
+HEADERS_CUSTOM_EMOJI_ANSWER_OFF = "🔴 Custom emoji OFF — plain WTB"
+HEADERS_EMPTY_PLAIN = "No headers saved yet (posts use plain WTB while Custom Emoji is OFF).\nTap ➕ Add Header to add {n} custom emoji."
 
 # ═══════════════════════════ SYSTEM & STARTUP ALERTS ═══════════════════════════
 MANUAL_MODE_ONLINE = "🛠 **Manual mode online.** Ingestion and auto-publish paused."

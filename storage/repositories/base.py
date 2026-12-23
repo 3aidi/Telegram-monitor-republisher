@@ -34,13 +34,17 @@ DEFAULT_DB_PATH = os.environ.get("DB_PATH", "monitor.db")
 # v13: received-listing crash recovery (listings.received_at) + post_counter.
 # v14: forwarder accounts pool (forward_accounts).
 # v15: forwardings.forwarded_by — which forwarder account sent each copy.
-# v16: listings.manual_override — admin override of publish-time dedup.
-# v17: listings.publish_retry_at — poison-row backoff for approved publishes.
+# v16: listings.manual_override — admin reopened a skip into manual review.
+# v17: listings.photo_refs/grouped_id/published_photo_message_ids (PHOTO-1).
+# v18: listings.publish_retry_at — poison-row backoff for approved publishes.
+#      (Renumbered from v17 during the #40/#41 rebase: both branches claimed
+#      v17. Both blocks below are unconditional + idempotent, so a DB that
+#      already carries either flavour of v17 gains the missing columns.)
 # ---------------------------------------------------------------------------
 # NOTE: user_version reached 11 in production before SCHEMA_VERSION tracked it, so
 # the marker here is deliberately bumped PAST every version that has ever been
 # written to a real database. Never reuse a number a live DB may already carry.
-SCHEMA_VERSION = 17
+SCHEMA_VERSION = 18
 
 # Columns added in schema v1 to an existing (v0) listings table.
 V1_LISTING_COLUMNS = {
@@ -170,6 +174,9 @@ def init_db(db_path: Optional[str] = None) -> None:
                 intent TEXT,
                 received_at TEXT,
                 manual_override INTEGER NOT NULL DEFAULT 0,
+                photo_refs TEXT,
+                grouped_id INTEGER,
+                published_photo_message_ids TEXT,
                 publish_retry_at TEXT,
                 FOREIGN KEY(supplier_id) REFERENCES suppliers(id)
             );
@@ -721,23 +728,49 @@ def _migrate(conn: sqlite3.Connection) -> None:
     if version < 16:
         cursor.execute("PRAGMA user_version = 16")
 
-    # v17: listings.publish_retry_at — when a failed approved publish may be
-    # retried. One poison approved row used to raise inside the worker loop
-    # every second and stall every listing behind it; now failures back off
-    # exponentially and quarantine after a bounded number of attempts.
+    # v17: PHOTO-1 — photo listings route to manual review and publish with
+    # their photo. photo_refs is a JSON list of Telegram media references
+    # (id/access_hash/file_reference/source_message_id per photo; no bytes
+    # on disk), grouped_id is the album id siblings are absorbed by, and
+    # published_photo_message_ids records the extra album/photo message ids
+    # of a published post so forwarding + SOLD cleanup cover every copy.
     # Unconditional + idempotent, same MIGRATION-1 reasoning as v12/v15/v16.
     _v17_listings_info = cursor.execute("PRAGMA table_info(listings)").fetchall()
     if _v17_listings_info:
         _v17_cols = {r["name"] for r in _v17_listings_info}
-        if "publish_retry_at" not in _v17_cols:
-            cursor.execute("ALTER TABLE listings ADD COLUMN publish_retry_at TEXT")
+        for _col in ("photo_refs", "grouped_id", "published_photo_message_ids"):
+            if _col not in _v17_cols:
+                _decl = "INTEGER" if _col == "grouped_id" else "TEXT"
+                cursor.execute(f"ALTER TABLE listings ADD COLUMN {_col} {_decl}")
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_listings_grouped "
+            "ON listings(supplier_id, grouped_id)"
+        )
     if version < 17:
         cursor.execute("PRAGMA user_version = 17")
+
+    # v18: listings.publish_retry_at — when a failed approved publish may be
+    # retried. One poison approved row used to raise inside the worker loop
+    # every second and stall every listing behind it; now failures back off
+    # exponentially and quarantine after a bounded number of attempts.
+    # (Originally v17 on feat/forwarding-reliability; renumbered because
+    # PHOTO-1 took v17 on main. Unconditional + idempotent, so a DB already
+    # at either v17 flavour — photos-only or retry-only — upgrades safely.)
+    _v18_listings_info = cursor.execute("PRAGMA table_info(listings)").fetchall()
+    if _v18_listings_info:
+        _v18_cols = {r["name"] for r in _v18_listings_info}
+        if "publish_retry_at" not in _v18_cols:
+            cursor.execute("ALTER TABLE listings ADD COLUMN publish_retry_at TEXT")
+    if version < 18:
+        cursor.execute("PRAGMA user_version = 18")
 
 # Schema objects the running code depends on. Used by verify_schema() so a
 # diverged database is reported loudly at startup instead of failing later
 # inside a worker, where the traceback is easy to miss.
-_REQUIRED_LISTINGS_COLUMNS = ("hold_until", "duplicate_of", "header_id", "received_at", "manual_override", "publish_retry_at")
+_REQUIRED_LISTINGS_COLUMNS = (
+    "hold_until", "duplicate_of", "header_id", "received_at", "manual_override",
+    "photo_refs", "grouped_id", "published_photo_message_ids", "publish_retry_at",
+)
 
 def verify_schema(db_path: str = None) -> list:
     """Return the list of required columns missing from `listings` (empty = ok).

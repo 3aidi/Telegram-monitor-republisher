@@ -94,20 +94,42 @@ def _non_emoji_residue(message, spans: List[Dict[str, object]]) -> str:
     return residue[:60]
 
 
+def _headers_custom_emoji_enabled(custom_emoji_enabled: Optional[bool]) -> bool:
+    """Resolve the toggle for rendering: explicit value wins, else read the
+    persisted setting (defaulting ON if the DB read fails, matching the
+    pre-toggle behaviour)."""
+    if custom_emoji_enabled is not None:
+        return custom_emoji_enabled
+    try:
+        return ab.db.headers_custom_emoji_enabled()
+    except Exception:
+        return True
+
+
 def _headers_menu_payload(
     headers: List[dict],
     prefix_note: str = "",
     footer: str = "\nTap 🗑 Delete Header to pick one to preview before deleting:",
+    custom_emoji_enabled: Optional[bool] = None,
 ) -> Tuple[str, list]:
     from pipeline.parser import _utf16_len, _make_custom_emoji_entity
+    enabled = _headers_custom_emoji_enabled(custom_emoji_enabled)
+    status = (
+        ab.texts.HEADERS_CUSTOM_EMOJI_STATUS_ON
+        if enabled
+        else ab.texts.HEADERS_CUSTOM_EMOJI_STATUS_OFF
+    )
     if not headers:
-        text = (f"{prefix_note}\n\n" if prefix_note else "") + ab.texts.HEADERS_EMPTY.format(n=ab.HEADER_EMOJI_COUNT)
+        empty = ab.texts.HEADERS_EMPTY if enabled else ab.texts.HEADERS_EMPTY_PLAIN
+        text = (f"{prefix_note}\n\n" if prefix_note else "") + empty.format(
+            n=ab.HEADER_EMOJI_COUNT
+        ) + f"\n\n{status}"
         return text, []
 
     # Display numbers are positions (1..N), never raw DB ids, so deletions
     # never leave gaps like "#8 missing".
     s = "s" if len(headers) != 1 else ""
-    header_title = f"🅰 Headers · {len(headers)} header{s} saved\n\n"
+    header_title = f"🅰 Headers · {len(headers)} header{s} saved\n{status}\n\n"
     full_prefix = f"{prefix_note}\n\n{header_title}" if prefix_note else header_title
 
     parts = [full_prefix]
@@ -138,13 +160,28 @@ def _headers_menu_payload(
     return "".join(parts), entities
 
 
-def _headers_buttons(headers: List[dict], undo_header_id: Optional[int] = None) -> List[List[object]]:
+def _headers_buttons(
+    headers: List[dict],
+    undo_header_id: Optional[int] = None,
+    custom_emoji_enabled: Optional[bool] = None,
+) -> List[List[object]]:
     """Fixed button set, however many headers exist (like Forwarders):
-    Add (blue), one Delete Header entry into the picker, Back/Home.
+    the Custom Emoji toggle (green ON / red OFF), Add (blue), one Delete
+    Header entry into the picker, Back/Home.
     The WTB custom emoji stay in the message text above — premium emoji
     don't render in buttons, so no per-header buttons here."""
+    enabled = _headers_custom_emoji_enabled(custom_emoji_enabled)
     buttons: List[List[object]] = [
-        [Button.inline("Add Header", data="headeradd", style="primary")]
+        [
+            Button.inline(
+                ab.texts.HEADERS_CUSTOM_EMOJI_ON
+                if enabled
+                else ab.texts.HEADERS_CUSTOM_EMOJI_OFF,
+                data="headertoggle",
+                style="success" if enabled else "danger",
+            )
+        ],
+        [Button.inline("Add Header", data="headeradd", style="primary")],
     ]
     if undo_header_id:
         buttons.append([Button.inline("↩ Undo delete", data=f"undoheader:{undo_header_id}")])

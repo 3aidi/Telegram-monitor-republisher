@@ -1,6 +1,7 @@
 """Listings lifecycle, quarantine, deduplication, and publishing claims repository."""
 
 import hashlib
+import json
 import os
 import re
 import unicodedata
@@ -95,6 +96,8 @@ def insert_listing(
     published_message_id: Optional[int] = None,
     fingerprint: Optional[str] = None,
     hold_until: Optional[str] = None,
+    photo_refs: Optional[str] = None,
+    grouped_id: Optional[int] = None,
     db_path: Optional[str] = None,
 ) -> int:
     """Insert a captured listing record (idempotent per supplier+message).
@@ -117,8 +120,8 @@ def insert_listing(
                 supplier_id, source_message_id, game_name, rank_tier,
                 status, raw_text, clean_text,
                 fingerprint, published_message_id, created_at, updated_at,
-                hold_until
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                hold_until, photo_refs, grouped_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(supplier_id, source_message_id) DO NOTHING
             """,
             (
@@ -134,6 +137,8 @@ def insert_listing(
                 now_iso,
                 now_iso,
                 hold_until,
+                photo_refs,
+                grouped_id,
             ),
         )
         row = cursor.execute(
@@ -389,6 +394,125 @@ def get_listing_by_id(
         row = conn.execute(query, (listing_id,)).fetchone()
         return dict(row) if row else None
 
+def get_listing_by_grouped(
+    supplier_id: Optional[int],
+    grouped_id: int,
+    db_path: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    """The listing an album belongs to (PHOTO-1), oldest first, or None.
+
+    Album items arrive as separate messages sharing ``grouped_id``; the
+    first one creates the listing and every sibling is absorbed into it, so
+    this lookup is how ingest finds the row to attach the next photo to.
+    """
+    if grouped_id is None:
+        return None
+    with db_session(db_path) as conn:
+        row = conn.execute(
+            "SELECT * FROM listings WHERE supplier_id IS ? AND grouped_id = ? "
+            "ORDER BY id ASC LIMIT 1",
+            (supplier_id, grouped_id),
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def append_listing_photo_ref(
+    listing_id: int, ref: dict, db_path: Optional[str] = None
+) -> bool:
+    """Attach one album photo reference to a listing (idempotent).
+
+    Dedupes on (kind, id, source_message_id) so a re-delivered album item
+    or a backfill re-ingest never stores the same photo twice. Returns
+    True when the ref was newly added.
+    """
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with db_session(db_path, immediate=True) as conn:
+        row = conn.execute(
+            "SELECT photo_refs FROM listings WHERE id = ?", (listing_id,)
+        ).fetchone()
+        if row is None:
+            return False
+        try:
+            refs = json.loads(row["photo_refs"]) if row["photo_refs"] else []
+        except (TypeError, ValueError):
+            refs = []
+        if not isinstance(refs, list):
+            refs = []
+        key = (ref.get("kind"), ref.get("id"), ref.get("source_message_id"))
+        if any(
+            (r.get("kind"), r.get("id"), r.get("source_message_id")) == key
+            for r in refs
+            if isinstance(r, dict)
+        ):
+            return False
+        refs.append(ref)
+        conn.execute(
+            "UPDATE listings SET photo_refs = ?, updated_at = ? WHERE id = ?",
+            (json.dumps(refs), now_iso, listing_id),
+        )
+        return True
+
+
+def set_listing_photo_refs(
+    listing_id: int,
+    photo_refs: Optional[str],
+    grouped_id: Optional[int] = None,
+    db_path: Optional[str] = None,
+) -> None:
+    """Replace a listing's photo references (source edit added a photo)."""
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with db_session(db_path) as conn:
+        conn.execute(
+            "UPDATE listings SET photo_refs = ?, "
+            "grouped_id = coalesce(?, grouped_id), updated_at = ? WHERE id = ?",
+            (photo_refs, grouped_id, now_iso, listing_id),
+        )
+
+
+def set_published_photo_message_ids(
+    listing_id: int,
+    message_ids: List[int],
+    db_path: Optional[str] = None,
+) -> None:
+    """Record the extra album/photo message ids of a published post.
+
+    Forwarding and SOLD cleanup iterate these alongside
+    ``published_message_id`` so every copy of a photo post is covered.
+    """
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with db_session(db_path) as conn:
+        conn.execute(
+            "UPDATE listings SET published_photo_message_ids = ?, "
+            "updated_at = ? WHERE id = ?",
+            (json.dumps([int(i) for i in message_ids]) if message_ids else None,
+             now_iso, listing_id),
+        )
+
+
+def get_published_photo_message_ids(
+    listing: Optional[Dict[str, Any]],
+) -> List[int]:
+    """Extra published photo message ids stored on a listing row."""
+    if not listing:
+        return []
+    raw = listing.get("published_photo_message_ids")
+    if not raw:
+        return []
+    try:
+        ids = json.loads(raw) if isinstance(raw, str) else raw
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(ids, list):
+        return []
+    out = []
+    for i in ids:
+        try:
+            out.append(int(i))
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
 def get_post_by_number(
     post_number: int, db_path: Optional[str] = None
 ) -> Optional[Dict[str, Any]]:
@@ -503,6 +627,7 @@ def get_held_listings_due(
             """
             SELECT l.*,
                    s.channel_username AS supplier_username,
+                   s.channel_id       AS supplier_channel_id,
                    s.display_name     AS supplier_display_name
             FROM listings l
             LEFT JOIN suppliers s ON l.supplier_id = s.id
@@ -875,6 +1000,7 @@ def get_pending_listings(
     cutoff = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
     query = """
         SELECT l.*, s.channel_username as supplier_username,
+               s.channel_id as supplier_channel_id,
                s.display_name as supplier_display_name
         FROM listings l
         LEFT JOIN suppliers s ON l.supplier_id = s.id
@@ -946,6 +1072,7 @@ def get_approved_listings_to_publish(
     now_iso = datetime.now(timezone.utc).isoformat()
     query = """
         SELECT l.*, s.channel_username as supplier_username,
+               s.channel_id as supplier_channel_id,
                s.display_name as supplier_display_name
         FROM listings l
         LEFT JOIN suppliers s ON l.supplier_id = s.id
