@@ -33,10 +33,10 @@ HELP = (
     "• /status · Today\u2019s numbers + destination health\n\n"
     "Settings (⚙️ on Home): Main Channel, Headers.\n"
     "Headers: open Settings → Headers, tap ➕ Add Header to add one.\n\n"
-    "🟡 Pause stops AUTOMATIC publishing only. "
+    "⏸ Pause stops AUTOMATIC publishing only. "
     "Manual Approve taps still publish immediately."
 )
-BTN_PAUSE = "🟡 Pause"
+BTN_PAUSE = "⏸ Pause"
 BTN_RESUME = "▶ Resume"
 PAUSE_ON = "🟡 **Paused** — Auto-publishing stopped."
 PAUSE_OFF = "▶ **Resumed** — Auto-publishing active."

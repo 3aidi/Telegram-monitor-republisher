@@ -1812,7 +1812,7 @@ class TestMonitorSystem(unittest.TestCase):
             db.DEFAULT_DB_PATH = old_default
 
     def test_asleep_label_helper(self):
-        """The Home screen badge mirrors the current awake/asleep state."""
+        """Home v2: greeting + one status line; Away only while asleep."""
         import admin_bot  # loads .env (load_dotenv) — imported lazily so the
         # no-key AI tests above run against a clean environment first.
 
@@ -1820,7 +1820,11 @@ class TestMonitorSystem(unittest.TestCase):
         try:
             db.DEFAULT_DB_PATH = TEST_DB
             db.set_buyer_asleep(False, db_path=TEST_DB)
-            self.assertIn("☀️ Online", admin_bot._home_text())
+            home = admin_bot._home_text()
+            self.assertIn("👋 <b>Hi Mahmoud</b>", home)
+            self.assertIn("Bot is running", home)
+            self.assertNotIn("💤 Away", home)
+            self.assertNotIn("☀️ Online", home)
             db.set_buyer_asleep(True, db_path=TEST_DB)
             self.assertIn("💤 Away", admin_bot._home_text())
             db.set_buyer_asleep(False, db_path=TEST_DB)

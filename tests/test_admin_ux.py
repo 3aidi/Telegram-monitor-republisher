@@ -43,7 +43,7 @@ class TestAdminUxReorg(unittest.TestCase):
         async def _run():
             ev = await _dispatch_message(self.bot, "/start", sender_id=ADMIN)
             text = ev.replies[-1]["text"]
-            self.assertIn("Home", text)
+            self.assertIn("Hi Mahmoud", text)
             self.assertNotIn("Core commands", text)
             datas = [b.data.decode() for row in ev.replies[-1]["buttons"] for b in row]
             for data in ("home:pending", "menu:settings", "home:sleep",
@@ -140,7 +140,7 @@ class TestAdminUxReorg(unittest.TestCase):
             self.assertTrue(any("published" in r["text"].lower()
                                 for r in ev.replies))
             ev = await _dispatch_message(self.bot, "🏠 Home", sender_id=ADMIN)
-            self.assertIn("Home", ev.replies[-1]["text"])
+            self.assertIn("Hi Mahmoud", ev.replies[-1]["text"])
 
         asyncio.run(_run())
 
@@ -275,7 +275,17 @@ class TestUiRedesign(unittest.TestCase):
         kb = self.ab._home_inline_keyboard()
         self.assertEqual(len(kb[0]), 1)  # Pending full-width first
         self.assertTrue(kb[0][0].style.bg_primary)
-        self.assertIn("blockquote", self.ab._home_text())
+        home = self.ab._home_text()
+        self.assertIn("blockquote", home)
+        # Home v2: Today is one row per number, Pause is an icon not a ball.
+        self.assertIn("🟢 Published <b>", home)
+        self.assertIn("\n🟡 Pending <b>", home)
+        self.assertIn("\n🔴 Skipped <b>", home)
+        labels = [b.text for row in kb for b in row]
+        self.assertIn("⏸ Pause", labels)
+        self.assertNotIn("🟡 Pause", labels)
+        self.assertIn("🟢 Published", labels)
+        self.assertIn("🔴 Skipped", labels)
 
     def test_listing_actions_grouped_and_colored(self):
         listing = {"id": 5, "status": "pending_approval",
