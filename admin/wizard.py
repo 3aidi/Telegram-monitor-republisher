@@ -114,6 +114,17 @@ def register(bot, check_admin):
             return
         state = ab._wizard_state.get(ab.ADMIN_USER_ID)
 
+        # Native chat-picker selection (service message, no text).
+        action = getattr(getattr(event, "message", None), "action", None)
+        if action is not None and type(action).__name__ == "MessageActionRequestedPeer":
+            from services.chat_picker import parse_shared_peer
+
+            shared = parse_shared_peer(action)
+            ab._wizard_state.pop(ab.ADMIN_USER_ID, None)
+            if shared:
+                await ab._handle_shared_peer(event, shared)
+            return
+
         fwd = (
             getattr(event.message, "fwd_from", None)
             if getattr(event, "message", None)
@@ -138,6 +149,20 @@ def register(bot, check_admin):
         if not text:
             return
         text = text.strip()
+        from services.chat_picker import CANCEL_LABEL, MANUAL_LABEL
+
+        if state and state.get("picker") and text == MANUAL_LABEL:
+            await event.reply(
+                "✍️ Type the @username, link, or ID:",
+                buttons=ab._home_keyboard(),
+            )
+            return
+        if state and state.get("picker") and text == CANCEL_LABEL:
+            ab._wizard_state.pop(ab.ADMIN_USER_ID, None)
+            await event.reply(
+                ab.texts.CANCELLED, buttons=ab._home_keyboard(), parse_mode="markdown"
+            )
+            return
         if text == "/cancel":
             ab._wizard_state.pop(ab.ADMIN_USER_ID, None)
             return

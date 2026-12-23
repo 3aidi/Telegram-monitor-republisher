@@ -450,6 +450,8 @@ _LAZY_REEXPORTS = {
     "_status_rich": ("admin.destinations_ui", "_status_rich"),
     "_published_rich": ("admin.review", "_published_rich"),
     "_skipped_rich": ("admin.review", "_skipped_rich"),
+    "_send_chat_picker": ("admin.chat_picker_ui", "_send_chat_picker"),
+    "_handle_shared_peer": ("admin.chat_picker_ui", "_handle_shared_peer"),
     "_activate_authenticated_forwarder": ("admin.review", "_activate_authenticated_forwarder"),
 }
 
