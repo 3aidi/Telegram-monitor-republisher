@@ -2288,7 +2288,7 @@ class TestMonitorSystem(unittest.TestCase):
         # Short caption header: no redundant "tap one to re-review", no
         # numbering, no snippet, no "Recently skipped".
         self.assertTrue(
-            text.strip().startswith("🚫 **Skipped** — tap one to see why before re-reviewing:"),
+            text.strip().startswith("🔴 **Skipped** — tap one to see why before re-reviewing:"),
             text,
         )
         self.assertNotIn("tap one to re-review", text)
@@ -2325,7 +2325,7 @@ class TestMonitorSystem(unittest.TestCase):
              "channel_username": "src_c", "display_name": None,
              "timestamp": None, "raw_text": "x"},
         ])
-        self.assertIn("🚫 **Skipped**", text)
+        self.assertIn("🔴 **Skipped**", text)
         self.assertIn("None of the recent skips can be re-opened", text)
         self.assertEqual(len(buttons), 1, "just the home row")
         self.assertEqual(buttons[0][0].text, "🏠 Home")

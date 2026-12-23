@@ -208,11 +208,11 @@ def _home_keyboard() -> List[List[object]]:
         pend = ab.db.count_pending_listings()
     except Exception:
         pend = 0
-    pending_label = f"⏳ Pending ({pend})" if pend else "⏳ Pending"
+    pending_label = f"🟡 Pending ({pend})" if pend else "🟡 Pending"
     ab._pending_label_count = pend
     return [
         [Button.text(pending_label, resize=True)],
-        [Button.text("✅ Published", resize=True)],
+        [Button.text("🟢 Published", resize=True)],
         [Button.text("🏠 Home", resize=True)],
     ]
 
@@ -233,7 +233,7 @@ async def _refresh_home_keyboard(bot, chat_id=None) -> bool:
     try:
         msg = await bot.send_message(
             chat_id if chat_id is not None else ab.ADMIN_USER_ID,
-            f"⏳ Pending: {pend}",
+            f"🟡 Pending: {pend}",
             buttons=_home_keyboard(),
         )
     except Exception:

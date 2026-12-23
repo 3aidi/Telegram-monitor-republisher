@@ -66,7 +66,7 @@ def format_destination_health_report(rows: list) -> str:
         "",
     ]
     if dead:
-        lines.append(f"<b>❌ Not delivering at all ({len(dead)})</b>")
+        lines.append(f"<b>🔴 Not delivering at all ({len(dead)})</b>")
         sorted_dead = sorted(dead, key=lambda x: -x["failures"])
         shown_dead = sorted_dead[:15]
         for r in shown_dead:
@@ -100,7 +100,7 @@ def format_destination_health_report(rows: list) -> str:
             lines.append(f"<i>...and {len(sorted_flapping) - 15} more intermittent destination(s).</i>")
         lines.append("")
     if throttled:
-        lines.append(f"<b>⏳ Waiting on Telegram rate limit ({len(throttled)})</b>")
+        lines.append(f"<b>🟡 Waiting on Telegram rate limit ({len(throttled)})</b>")
         for r in sorted(throttled, key=lambda x: -x.get("deferred", 0)):
             handle = destination_health_handle(r["chat_id"])
             lines.append(

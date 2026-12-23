@@ -280,11 +280,11 @@ class TestDestinationsForwarding(unittest.TestCase):
         self.assertEqual(_destination_health_note(base), "")
 
         dead = dict(base, is_dead=True, is_flapping=False, failures=9, attempts=9, fail_pct=100.0)
-        self.assertEqual(_destination_icon(dead), "❌")
+        self.assertEqual(_destination_icon(dead), "🔴")
         self.assertIn("not delivering", _destination_health_note(dead))
 
         flap = dict(base, is_dead=False, is_flapping=True, fail_pct=40.0)
-        self.assertEqual(_destination_icon(flap), "⚠️")
+        self.assertEqual(_destination_icon(flap), "🟡")
         self.assertIn("40%", _destination_health_note(flap))
 
         off = dict(base, active=0, is_dead=True)
@@ -385,7 +385,7 @@ class TestDestinationsForwarding(unittest.TestCase):
                          ["🟢 **OTC\\_Market\\_Binance**", "Status: Active",
                           "ID: [@otc_market_binance](https://t.me/otc_market_binance)"])
         rows = out["buttons"]
-        self.assertEqual(rows[0][0].text, "↗ Open Chat")
+        self.assertEqual(rows[0][0].text, "Open Chat ↗")
         self.assertEqual(rows[0][0].url, "https://t.me/otc_market_binance")
         # Pause/Resume, Delete and Back keep their exact callback data.
         cbs = [b.data.decode() for r in rows for b in r
@@ -922,8 +922,8 @@ class TestDestinationsForwarding(unittest.TestCase):
         with mock.patch("storage.db.is_paused", return_value=False), \
              mock.patch("storage.db.is_buyer_asleep", return_value=False):
             labels = [b.button.text for row in admin_mod._home_keyboard() for b in row]
-        self.assertTrue(labels[0].startswith("⏳ Pending"))
-        self.assertEqual(labels[1], "✅ Published")
+        self.assertTrue(labels[0].startswith("🟡 Pending"))
+        self.assertEqual(labels[1], "🟢 Published")
         self.assertEqual(labels[2], "🏠 Home")
         inline = [b.text for row in admin_mod._home_inline_keyboard() for b in row]
         self.assertIn("📥 Destinations", inline)
