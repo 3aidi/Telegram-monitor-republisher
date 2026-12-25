@@ -111,7 +111,7 @@ def _headers_custom_emoji_enabled(custom_emoji_enabled: Optional[bool]) -> bool:
 def _headers_menu_payload(
     headers: List[dict],
     prefix_note: str = "",
-    footer: str = "\nTap 🗑 Delete Header to pick one to preview before deleting:",
+    footer: str = "\nTap Delete Header to pick one to preview before deleting:",
     custom_emoji_enabled: Optional[bool] = None,
 ) -> Tuple[str, list]:
     from pipeline.parser import _utf16_len, _make_custom_emoji_entity
@@ -131,7 +131,7 @@ def _headers_menu_payload(
     # Display numbers are positions (1..N), never raw DB ids, so deletions
     # never leave gaps like "#8 missing".
     s = "s" if len(headers) != 1 else ""
-    header_title = f"🅰 Headers · {len(headers)} header{s} saved\n{status}\n\n"
+    header_title = f"Headers · {len(headers)} header{s} saved\n{status}\n\n"
     full_prefix = f"{prefix_note}\n\n{header_title}" if prefix_note else header_title
 
     parts = [full_prefix]
@@ -186,9 +186,9 @@ def _headers_buttons(
         [Button.inline("Add Header", data="headeradd", style="primary")],
     ]
     if undo_header_id:
-        buttons.append([Button.inline("↩ Undo delete", data=f"undoheader:{undo_header_id}")])
+        buttons.append([Button.inline("Undo delete", data=f"undoheader:{undo_header_id}")])
     if headers:
-        buttons.append([Button.inline("🗑 Delete Header", data="headerremove")])
+        buttons.append([Button.inline("Delete Header", data="headerremove")])
     buttons.append([
         Button.inline(ab.texts.BTN_BACK, data="menu:settings"),
         Button.inline(ab.texts.BTN_HOME, data="menu:home"),
@@ -568,7 +568,7 @@ def _headers_rich(headers: List[dict], custom_emoji_enabled: Optional[bool] = No
     from services.rich_messages import esc, paragraph, screen
 
     enabled = _headers_custom_emoji_enabled(custom_emoji_enabled)
-    mode = "🟢 Custom Emoji ON" if enabled else "🔴 Custom Emoji OFF (plain WTB)"
+    mode = "Custom Emoji ON" if enabled else "Custom Emoji OFF (plain WTB)"
     rows = []
     for pos, h in enumerate(headers, start=1):
         emojis = h.get("emoji") or []
@@ -589,4 +589,4 @@ def _headers_rich(headers: List[dict], custom_emoji_enabled: Optional[bool] = No
         if rows
         else paragraph("No headers saved yet.")
     )
-    return screen("🅰 Headers", paragraph(mode), table_html)
+    return screen("Headers", paragraph(mode), table_html)

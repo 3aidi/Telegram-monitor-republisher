@@ -346,7 +346,7 @@ class TestDestinationsForwarding(unittest.TestCase):
                   "chat_id": "@otc_market_binance", "active": 1}
         private = {"id": 2, "title": "Private Group",
                    "chat_id": "-1001234567890", "active": 1}
-        rows = admin_bot._destinations_buttons([public, private], 0)
+        rows = admin_bot._destinations_manage_buttons([public, private], 0)
 
         for row, expected in ((rows[0], "dest:1"), (rows[1], "dest:2")):
             self.assertEqual(len(row), 1, "a list row is one management button")
@@ -385,7 +385,7 @@ class TestDestinationsForwarding(unittest.TestCase):
                          ["🟢 **OTC\\_Market\\_Binance**", "Status: Active",
                           "ID: [@otc_market_binance](https://t.me/otc_market_binance)"])
         rows = out["buttons"]
-        self.assertEqual(rows[0][0].text, "Open Chat ↗")
+        self.assertEqual(rows[0][0].text, "Open Chat")
         self.assertEqual(rows[0][0].url, "https://t.me/otc_market_binance")
         # Pause/Resume, Delete and Back keep their exact callback data.
         cbs = [b.data.decode() for r in rows for b in r
@@ -394,7 +394,7 @@ class TestDestinationsForwarding(unittest.TestCase):
         # Open+Pause share row 1; Delete (red) and Back follow.
         self.assertEqual(rows[0][1].text, "Pause")
         self.assertEqual([r[0].text for r in rows[1:]],
-                         ["Delete Permanently", "⬅ Back"])
+                         ["Delete Permanently", "Back"])
         self.assertTrue(rows[1][0].style.bg_danger)
 
         # Private destination: no link row, plain numeric ID, same callbacks.
@@ -926,7 +926,7 @@ class TestDestinationsForwarding(unittest.TestCase):
         self.assertEqual(labels[1], "🟢 Published")
         self.assertEqual(labels[2], "🏠 Home")
         inline = [b.text for row in admin_mod._home_inline_keyboard() for b in row]
-        self.assertIn("📥 Destinations", inline)
+        self.assertIn("Destinations", inline)
 
     def test_destinations_button_text_routes_to_menu(self):
         """Logical routing check mirroring Telethon's own matching: the

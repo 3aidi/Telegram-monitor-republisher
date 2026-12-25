@@ -13,7 +13,7 @@ async def handle(bot, event, data_str):
     # ---- Pure navigation -----------------------------------------------
     if data_str == "menu:home":
         await event.answer(ab.texts.BTN_HOME)
-        await ab._message_delete_send(event, ab._home_text(), buttons=ab._home_inline_keyboard(), parse_mode="html")
+        await ab._message_delete_send(event, ab._home_text(), buttons=ab._home_inline_keyboard(), parse_mode="html", rich_html=ab._home_rich())
         return True
 
     if data_str == "menu:sources":
@@ -57,7 +57,7 @@ async def handle(bot, event, data_str):
     # no button any more, but old messages still carry it and it costs
     # nothing to keep honouring them.
     if data_str in ("home:headers", "menu:headers", "headeradd"):
-        await event.answer(f"🅰 {ab.HEADERS_BTN}")
+        await event.answer("Headers")
         headers = ab.db.list_headers()
         if data_str == "headeradd":
             ab._wizard_state[ab.ADMIN_USER_ID] = {"step": "addheader"}
@@ -137,7 +137,7 @@ async def handle(bot, event, data_str):
         glyphs = "".join(str(e.get("alt") or "") for e in (header.get("emoji") or [])) or str(header.get("text") or "?")
         await ab._message_delete_send(
             event,
-            f"🗑 **Delete header #{pos}?**\n\n{glyphs}\n\nPosts will stop drawing this header. Undo is offered after deletion.",
+            f"**Delete header #{pos}?**\n\n{glyphs}\n\nPosts will stop drawing this header. Undo is offered after deletion.",
             buttons=[
                 [Button.inline("Yes, delete", data=f"delheader_yes:{header_id}", style="danger")],
                 [Button.inline(ab.texts.BTN_CANCEL, data="menu:headers")],
@@ -217,7 +217,7 @@ async def handle(bot, event, data_str):
             await event.answer(
                 ab.texts.PAUSE_ANSWER_ON if not paused else ab.texts.PAUSE_ANSWER_OFF
             )
-            await ab._message_delete_send(event, ab._home_text(), buttons=ab._home_inline_keyboard(), parse_mode="html")
+            await ab._message_delete_send(event, ab._home_text(), buttons=ab._home_inline_keyboard(), parse_mode="html", rich_html=ab._home_rich())
             return True
         if home_action == "sleep":
             asleep = ab.db.is_buyer_asleep()
@@ -225,10 +225,10 @@ async def handle(bot, event, data_str):
             await event.answer(
                 ab.texts.ASLEEP_ANSWER_ON if not asleep else ab.texts.ASLEEP_ANSWER_OFF
             )
-            await ab._message_delete_send(event, ab._home_text(), buttons=ab._home_inline_keyboard(), parse_mode="html")
+            await ab._message_delete_send(event, ab._home_text(), buttons=ab._home_inline_keyboard(), parse_mode="html", rich_html=ab._home_rich())
             return True
         if home_action == "skipped":
-            skips = ab.db.get_skipped_listings(limit=ab._PAGE_SIZE, offset=0)
+            skips = ab.db.get_skipped_listings(limit=ab._LIST_PAGE_SIZE, offset=0)
             if not skips:
                 await ab._message_delete_send(
                     event,
@@ -241,7 +241,7 @@ async def handle(bot, event, data_str):
             await ab._message_delete_send(event, text, buttons=buttons, parse_mode="markdown", rich_html=ab._skipped_rich(skips, 0, total))
             return True
         if home_action == "published":
-            rows = ab.db.get_published_listings(limit=ab._PAGE_SIZE, offset=0)
+            rows = ab.db.get_published_listings(limit=ab._LIST_PAGE_SIZE, offset=0)
             if not rows:
                 await ab._message_delete_send(
                     event,

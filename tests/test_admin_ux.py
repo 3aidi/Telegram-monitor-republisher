@@ -284,8 +284,8 @@ class TestUiRedesign(unittest.TestCase):
         labels = [b.text for row in kb for b in row]
         self.assertIn("⏸ Pause", labels)
         self.assertNotIn("🟡 Pause", labels)
-        self.assertIn("🟢 Published", labels)
-        self.assertIn("🔴 Skipped", labels)
+        self.assertIn("Published", labels)
+        self.assertIn("Skipped", labels)
 
     def test_listing_actions_grouped_and_colored(self):
         listing = {"id": 5, "status": "pending_approval",
@@ -306,12 +306,13 @@ class TestUiRedesign(unittest.TestCase):
         self.ab.DEST_CHANNEL = "@mainchan"
         try:
             _, buttons = self.ab._published_digest(rows_in, 0, 1)
+            html = self.ab._published_rich(rows_in, 0, 1)
         finally:
             self.ab.DEST_CHANNEL = old_dest
         row = buttons[0]
-        urls = [b.url for b in row if getattr(b, "url", None)]
-        self.assertTrue(any("mainchan/42" in u for u in urls))   # jump to his post
-        self.assertTrue(any("buyerchan/9" in u for u in urls))   # jump to buyer
+        # v3b: post/buyer links are inside the table, Sold grid below.
+        self.assertIn("mainchan/42", html)
+        self.assertIn("buyerchan/9", html)
         sold = [b for b in row if getattr(b, "data", b"") == b"sold:7"]
         self.assertEqual(len(sold), 1)                            # Sold stays too
         self.assertTrue(sold[0].style.bg_danger)

@@ -32,11 +32,27 @@ def clip(value, limit: int) -> str:
     return text[: max(limit - 1, 1)].rstrip() + "…"
 
 
+class Raw(str):
+    """Pre-built rich HTML cell content (e.g. a link); not escaped."""
+
+
+def link(text, url) -> Raw:
+    """Clickable cell text. Rich HTML allows inline <a href> in table
+    cells; without a URL the text stays plain."""
+    if not url:
+        return Raw(esc(text))
+    return Raw(f'<a href="{html.escape(str(url), quote=True)}">{esc(text)}</a>')
+
+
+def _cell(c) -> str:
+    return str(c) if isinstance(c, Raw) else esc(c)
+
+
 def table(headers: Sequence, rows: Sequence[Sequence]) -> str:
-    """Bordered striped table; cells are escaped plain text."""
+    """Bordered striped table; cells escaped unless Raw/link()."""
     head = "".join(f"<th>{esc(h)}</th>" for h in headers)
     body = "".join(
-        "<tr>" + "".join(f"<td>{esc(c)}</td>" for c in row) + "</tr>"
+        "<tr>" + "".join(f"<td>{_cell(c)}</td>" for c in row) + "</tr>"
         for row in rows
     )
     return f"<table bordered striped><tr>{head}</tr>{body}</table>"

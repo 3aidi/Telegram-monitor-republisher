@@ -121,7 +121,8 @@ def get_skipped_listings(
         SELECT k.id as skip_id, k.supplier_id, k.message_id, k.reason, k.raw_text,
                k.timestamp,
                s.channel_username, s.display_name,
-               l.id as listing_id, l.status as listing_status
+               l.id as listing_id, l.status as listing_status,
+               l.platform_name, l.game_name
         FROM skips k
         LEFT JOIN suppliers s ON k.supplier_id = s.id
         LEFT JOIN listings l ON l.supplier_id = k.supplier_id

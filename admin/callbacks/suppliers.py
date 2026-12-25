@@ -44,9 +44,9 @@ async def handle(bot, event, data_str):
     if skippage_match:
         raw_page = int(skippage_match.group(1))
         total = ab.db.count_skipped_listings()
-        start, _, _, _, _ = ab._page_window(total, raw_page)
-        page = start // ab._PAGE_SIZE
-        skips = ab.db.get_skipped_listings(limit=ab._PAGE_SIZE, offset=start)
+        start, _, _, _, _ = ab._page_window(total, raw_page, page_size=ab._LIST_PAGE_SIZE)
+        page = start // ab._LIST_PAGE_SIZE
+        skips = ab.db.get_skipped_listings(limit=ab._LIST_PAGE_SIZE, offset=start)
         text, buttons = ab._skipped_digest(skips, page, total)
         await ab._message_delete_send(event, text, buttons=buttons, parse_mode="markdown", rich_html=ab._skipped_rich(skips, page, total))
         return True
@@ -55,9 +55,9 @@ async def handle(bot, event, data_str):
     if pubpage_match:
         raw_page = int(pubpage_match.group(1))
         total = ab.db.count_published_listings()
-        start, _, _, _, _ = ab._page_window(total, raw_page)
-        page = start // ab._PAGE_SIZE
-        rows = ab.db.get_published_listings(limit=ab._PAGE_SIZE, offset=start)
+        start, _, _, _, _ = ab._page_window(total, raw_page, page_size=ab._LIST_PAGE_SIZE)
+        page = start // ab._LIST_PAGE_SIZE
+        rows = ab.db.get_published_listings(limit=ab._LIST_PAGE_SIZE, offset=start)
         text, buttons = ab._published_digest(rows, page, total)
         await ab._message_delete_send(event, text, buttons=buttons, parse_mode="markdown", rich_html=ab._published_rich(rows, page, total))
         return True
@@ -66,6 +66,34 @@ async def handle(bot, event, data_str):
     if pendpage_match:
         raw_page = int(pendpage_match.group(1))
         await ab._send_pending_page(event, bot, raw_page)
+        return True
+
+    supmanage_match = re.match(r"^supmanage(?::page:(-?\d+))?$", data_str)
+    if supmanage_match:
+        page = int(supmanage_match.group(1) or 0)
+        suppliers = ab.db.list_suppliers(active_only=False)
+        start, _, _, _, _ = ab._page_window(len(suppliers), page)
+        page = start // ab._PAGE_SIZE
+        await ab._message_delete_send(
+            event, "**Manage Sources**\nTap a source:",
+            buttons=ab._sources_manage_buttons(suppliers, page), parse_mode="markdown",
+        )
+        return True
+
+    destmanage_match = re.match(r"^destmanage(?::page:(-?\d+))?$", data_str)
+    if destmanage_match:
+        await event.answer()
+        page = int(destmanage_match.group(1) or 0)
+        destinations = await ab.db.run_async(ab.db.get_destination_health)
+        start, _, _, _, _ = ab._page_window(
+            len(destinations), page, page_size=ab._DEST_PAGE_SIZE
+        )
+        page = start // ab._DEST_PAGE_SIZE
+        await ab._message_delete_send(
+            event, "**Manage Destinations**\nTap a destination:",
+            buttons=ab._destinations_manage_buttons(destinations, page),
+            parse_mode="markdown",
+        )
         return True
 
     # ---- Suppliers submenu ---------------------------------------------

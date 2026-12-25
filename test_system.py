@@ -40,6 +40,7 @@ from tests.test_rich_messages import (  # noqa: F401
 )
 
 from tests.test_chat_picker import TestChatPicker  # noqa: F401
+from tests.test_ui_v3 import TestUiV3  # noqa: F401
 
 if __name__ == "__main__":
     import unittest
