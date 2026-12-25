@@ -27,6 +27,24 @@ class TestChatPicker(unittest.TestCase):
         self.assertTrue(rights.edit_messages)
         self.assertTrue(rights.delete_messages)
 
+    def test_group_picker_no_channel_only_rights(self):
+        # post/edit are channel-only; on the group button they made
+        # Telegram reject the destination/main keyboard entirely.
+        for purpose in ("destination", "main"):
+            kb = picker_keyboard(purpose)
+            group = kb.rows[0].buttons[1].type.peer_type
+            self.assertFalse(group.bot_admin_rights.post_messages)
+            self.assertFalse(group.bot_admin_rights.edit_messages)
+            self.assertTrue(group.bot_admin_rights.delete_messages)
+            self.assertFalse(group.user_admin_rights.post_messages)
+            self.assertTrue(group.user_admin_rights.add_admins)
+
+    def test_picker_without_admin_rights_keeps_four_choices(self):
+        kb = picker_keyboard("destination", admin_rights=False)
+        texts = [b.text for row in kb.rows for b in row.buttons]
+        self.assertEqual(len(texts), 4)
+        self.assertIsNone(kb.rows[0].buttons[0].type.peer_type.bot_admin_rights)
+
     def test_source_picker_no_admin_rights(self):
         kb = picker_keyboard("source")
         self.assertIsNone(kb.rows[0].buttons[0].type.peer_type.bot_admin_rights)

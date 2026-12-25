@@ -40,26 +40,33 @@ def purpose_for_button(button_id) -> Optional[str]:
     return None
 
 
-def _bot_rights() -> ChatAdminRights:
-    # Post new listings, edit them (price/sold edits), delete on sold.
-    return ChatAdminRights(post_messages=True, edit_messages=True, delete_messages=True)
+def _bot_rights(channel: bool) -> ChatAdminRights:
+    # post/edit rights exist for channels only; asking for them on a group
+    # makes Telegram reject the whole keyboard (old manual prompt showed).
+    if channel:
+        return ChatAdminRights(
+            post_messages=True, edit_messages=True, delete_messages=True
+        )
+    return ChatAdminRights(delete_messages=True, pin_messages=True)
 
 
-def _user_rights() -> ChatAdminRights:
+def _user_rights(channel: bool) -> ChatAdminRights:
     # Picker only lists chats where the admin can promote the bot.
-    return ChatAdminRights(post_messages=True, add_admins=True)
+    if channel:
+        return ChatAdminRights(post_messages=True, add_admins=True)
+    return ChatAdminRights(add_admins=True)
 
 
-def picker_keyboard(purpose: str) -> ReplyKeyboardMarkup:
+def picker_keyboard(purpose: str, admin_rights: bool = True) -> ReplyKeyboardMarkup:
     base = PURPOSES[purpose]
-    needs_admin = purpose in ("destination", "main")
+    needs_admin = admin_rights and purpose in ("destination", "main")
     channel_type = RequestPeerTypeBroadcast(
-        user_admin_rights=_user_rights() if needs_admin else None,
-        bot_admin_rights=_bot_rights() if needs_admin else None,
+        user_admin_rights=_user_rights(True) if needs_admin else None,
+        bot_admin_rights=_bot_rights(True) if needs_admin else None,
     )
     group_type = RequestPeerTypeChat(
-        user_admin_rights=_user_rights() if needs_admin else None,
-        bot_admin_rights=_bot_rights() if needs_admin else None,
+        user_admin_rights=_user_rights(False) if needs_admin else None,
+        bot_admin_rights=_bot_rights(False) if needs_admin else None,
     )
     return ReplyKeyboardMarkup(
         rows=[
