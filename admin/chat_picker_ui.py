@@ -31,15 +31,20 @@ _STEPS = {"source": "add", "destination": "adddest", "main": "set_main_channel"}
 async def _send_chat_picker(event, purpose: str) -> bool:
     """Show picker keyboard; False if sending failed (caller falls back)."""
     ab._wizard_state[ab.ADMIN_USER_ID] = {"step": _STEPS[purpose], "picker": purpose}
-    try:
-        await event.client.send_message(
-            ab.ADMIN_USER_ID, _PROMPTS[purpose], buttons=picker_keyboard(purpose),
-            parse_mode="markdown",
-        )
-        return True
-    except Exception:
-        logger.info("Chat picker send failed; manual fallback", exc_info=True)
-        return False
+    for admin_rights in (True, False):
+        try:
+            await event.client.send_message(
+                ab.ADMIN_USER_ID, _PROMPTS[purpose],
+                buttons=picker_keyboard(purpose, admin_rights=admin_rights),
+                parse_mode="markdown",
+            )
+            return True
+        except Exception:
+            logger.warning(
+                "Chat picker send failed (admin_rights=%s)", admin_rights,
+                exc_info=True,
+            )
+    return False
 
 
 async def _handle_shared_peer(event, shared: dict) -> None:
