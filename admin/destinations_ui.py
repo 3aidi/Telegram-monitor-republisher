@@ -71,20 +71,40 @@ def _sources_menu_text(suppliers: List[dict], page: int = 0) -> str:
     return msg
 
 
+
 def _sources_buttons(suppliers: List[dict], page: int = 0) -> List[List[object]]:
-    start, end, page_count, _, _ = _page_window(len(suppliers), page)
+    """Sources screen buttons: Next / Manage / Add / Home only.
+
+    The table carries the info (name links to the channel); per-source
+    actions live behind Manage so this screen stays short."""
+    _, _, page_count, _, _ = _page_window(len(suppliers), page)
     buttons = []
-    for s in suppliers[start:end]:
-        icon = ab._source_status_icon(s)
-        label = f"{icon} {ab._pretty_source(s.get('channel_username'), s.get('display_name'))}"
-        buttons.append([Button.inline(label, data=f"sup:{s['id']}")])
     buttons.extend(_nav_row("sup", page, page_count))
-    buttons.append([Button.inline(ab.texts.BTN_ADD_SOURCE, data="supadd", style="primary")])
+    if suppliers:
+        buttons.append([Button.inline("Manage Sources", data="supmanage", style="primary")])
+    buttons.append([Button.inline(ab.texts.BTN_ADD_SOURCE, data="supadd")])
     buttons.extend(_home_button_row())
     return buttons
 
 
-# ---- Destinations submenu (DEST-1) ----------------------------------------
+def _sources_manage_buttons(suppliers: List[dict], page: int = 0) -> List[List[object]]:
+    """Manage list: one row per source -> existing sup:<id> detail
+    (Pause / Delete permanently / Back)."""
+    start, end, page_count, _, _ = _page_window(len(suppliers), page)
+    buttons = []
+    for s in suppliers[start:end]:
+        label = ab._pretty_source(s.get("channel_username"), s.get("display_name"))
+        if not s.get("active"):
+            label += " (paused)"
+        buttons.append([Button.inline(label, data=f"sup:{s['id']}")])
+    buttons.extend(_nav_row("supmanage", page, page_count))
+    buttons.append([
+        Button.inline(ab.texts.BTN_BACK, data="menu:sources"),
+        Button.inline(ab.texts.BTN_HOME, data="menu:home"),
+    ])
+    return buttons
+
+
 def _destination_icon(d: dict) -> str:
     if not d.get("active"):
         return "🔴"
@@ -191,30 +211,45 @@ def _destinations_menu_text(destinations: List[dict], page: int = 0) -> str:
     footer = _page_footer(page, page_count)
     active_count = sum(1 for d in destinations if d.get("active"))
     msg = (
-        f"📥 **Destinations**\n"
+        f"**Destinations**\n"
         f"• Configured: **{len(destinations)}** ({active_count} active)\n"
         f"• Main Channel: {_main_channel_display(destinations)}\n"
     )
     if footer:
         msg += f"• {footer}\n"
-    msg += "\nTap a destination below to manage settings:\n"
+    msg += "\nTap Manage Destinations to change settings:\n"
     return msg
 
 
+
 def _destinations_buttons(destinations: List[dict], page: int = 0) -> List[List[object]]:
-    start, end, page_count, _, _ = _page_window(len(destinations), page, page_size=ab._DEST_PAGE_SIZE)
+    """Destinations screen buttons: Next / Manage / Add / Home only."""
+    _, _, page_count, _, _ = _page_window(
+        len(destinations), page, page_size=ab._DEST_PAGE_SIZE
+    )
+    buttons = []
+    buttons.extend(_nav_row("dest", page, page_count))
+    if destinations:
+        buttons.append([Button.inline("Manage Destinations", data="destmanage", style="primary")])
+    buttons.append([Button.inline(ab.texts.BTN_ADD_DEST, data="destadd")])
+    buttons.extend(_home_button_row())
+    return buttons
+
+
+def _destinations_manage_buttons(destinations: List[dict], page: int = 0) -> List[List[object]]:
+    """Manage list: one row per destination -> existing dest:<id> detail."""
+    start, end, page_count, _, _ = _page_window(
+        len(destinations), page, page_size=ab._DEST_PAGE_SIZE
+    )
     buttons = []
     for d in destinations[start:end]:
-        icon = _destination_icon(d)
-        label = f"{icon} {_destination_label(d)}{_destination_health_note(d)}"
-        # The list is a management menu only: every row stays a single 'dest:<id>'
-        # button that opens the detail screen. The chat's t.me link lives on that
-        # screen (_edit_destination_menu), not here, so this list keeps one
-        # predictable tap target per destination.
+        label = f"{_destination_label(d)}{_destination_health_note(d)}"
         buttons.append([Button.inline(label, data=f"dest:{d['id']}")])
-    buttons.extend(_nav_row("dest", page, page_count))
-    buttons.append([Button.inline(ab.texts.BTN_ADD_DEST, data="destadd", style="primary")])
-    buttons.extend(_home_button_row())
+    buttons.extend(_nav_row("destmanage", page, page_count))
+    buttons.append([
+        Button.inline(ab.texts.BTN_BACK, data="menu:destinations"),
+        Button.inline(ab.texts.BTN_HOME, data="menu:home"),
+    ])
     return buttons
 
 
@@ -681,42 +716,65 @@ def _home_text() -> str:
     return text
 
 
-def _home_inline_keyboard() -> List[List[object]]:
-    """The one canonical navigation: inline buttons on the Home message.
 
-    Pending is the daily action: full-width on top, blue while the queue is
-    non-empty. Then pairs by job, Settings full-width last."""
+def _home_rich() -> str:
+    """Home as a rich table: greeting, bot state, Today counts."""
+    from services.rich_messages import paragraph, screen, table
+
+    paused = ab.db.is_paused()
+    status = "🟡 Bot is paused" if paused else "🟢 Bot is running"
+    if ab.db.is_buyer_asleep():
+        status += " · Away"
+    blocks = [paragraph(status)]
+    try:
+        stats = ab.db.get_today_stats()
+        blocks.append(table(
+            ["Today", "Count"],
+            [
+                ["🟢 Published", stats.get("published", 0)],
+                ["🟡 Pending", stats.get("pending", 0)],
+                ["🔴 Skipped", stats.get("total_skipped", 0)],
+            ],
+        ))
+    except Exception:
+        pass
+    return screen("Hi Mahmoud", *blocks)
+
+
+def _home_inline_keyboard() -> List[List[object]]:
+    """Inline Home navigation, emoji-free. Pending full-width on top,
+    blue while the queue is non-empty; pairs by job; Settings last."""
     pause_label = ab.texts.BTN_RESUME if ab.db.is_paused() else ab.texts.BTN_PAUSE
     sleep_label = ab.texts.BTN_AWAKE if ab.db.is_buyer_asleep() else ab.texts.BTN_ASLEEP
     try:
         pend = ab.db.count_pending_listings()
     except Exception:
         pend = 0
-    pending_label = f"Pending ({pend})" if pend else "🟡 Pending"
+    pending_label = f"Pending ({pend})" if pend else "Pending"
     return [
         [Button.inline(pending_label, data="home:pending",
                        style="primary" if pend else None)],
-        [Button.inline("🟢 Published", data="home:published"),
-         Button.inline("🔴 Skipped", data="home:skipped")],
-        [Button.inline("📋 Sources", data="menu:sources"),
-         Button.inline(ab.DESTINATIONS_BTN, data="menu:destinations")],
-        [Button.inline("📊 Status", data="menu:status"),
-         Button.inline("👥 Forwarders", data="forwarders:view")],
+        [Button.inline("Published", data="home:published"),
+         Button.inline("Skipped", data="home:skipped")],
+        [Button.inline("Sources", data="menu:sources"),
+         Button.inline("Destinations", data="menu:destinations")],
+        [Button.inline("Status", data="menu:status"),
+         Button.inline("Forwarders", data="forwarders:view")],
         [Button.inline(pause_label, data="home:toggle"),
          Button.inline(sleep_label, data="home:sleep")],
-        [Button.inline("⚙️ Settings", data="menu:settings")],
+        [Button.inline("Settings", data="menu:settings")],
     ]
 
 
 def _settings_payload() -> Tuple[str, List[List[object]]]:
     text = (
-        "⚙️ **Settings**\n\n"
+        "**Settings**\n\n"
         f"• Main Channel: {_main_channel_display()}\n"
         "• Headers: custom-emoji pool for post headers"
     )
     buttons = [
         [Button.inline(ab.texts.BTN_MAIN_CHANNEL, data="mainchan:view", style="primary")],
-        [Button.inline("🅰 Headers", data="menu:headers")],
+        [Button.inline("Headers", data="menu:headers")],
         [Button.inline(ab.texts.BTN_HOME, data="menu:home")],
     ]
     return text, buttons
@@ -798,7 +856,6 @@ def _status_report_text() -> str:
         )
         + ab.texts.STATUS_BY_SUPPLIER.format(suppliers=supplier_text)
         + ab.texts.STATUS_BY_REASON.format(reasons=reason_text)
-        + _ai_status_text()
     )
     if ab.db.is_paused():
         msg = ab.texts.STATUS_PAUSED_BANNER + msg
@@ -808,52 +865,66 @@ def _status_report_text() -> str:
 
 
 # ---- Rich Message table variants (Bot API 10.1; text fallback kept) ----
+
 def _sources_rich(suppliers: List[dict], page: int = 0) -> str:
-    from services.rich_messages import clip, paragraph, screen, table
+    from services.rich_messages import clip, link, paragraph, screen, table
 
     start, end, page_count, _, _ = _page_window(len(suppliers), page)
-    rows = [
-        [
-            ab._source_status_icon(s),
-            clip(ab._pretty_source(s.get("channel_username"), s.get("display_name")), 18),
-            "Active" if s.get("active") else "Paused",
-        ]
-        for s in suppliers[start:end]
-    ]
+    seen = {}
+    try:
+        for row in ab.db.get_today_stats().get("supplier_breakdown", []):
+            seen[row.get("id")] = row.get("processed", 0)
+    except Exception:
+        pass
+    rows = []
+    for s in suppliers[start:end]:
+        name = ab._pretty_source(s.get("channel_username"), s.get("display_name"))
+        if not s.get("active"):
+            name += " (paused)"
+        elif not s.get("channel_id"):
+            name += " (unresolved)"
+        ref = str(s.get("channel_username") or "")
+        if ref and not ref.startswith("@") and not ref.lstrip("-").isdigit():
+            ref = f"@{ref}"
+        url = destination_open_url(ref)
+        rows.append([link(clip(name, 22), url), seen.get(s.get("id"), 0)])
     return screen(
-        "📋 Sources",
-        table(["", "Source", "Status"], rows) if rows else paragraph("No sources yet."),
+        "Sources",
+        paragraph(f"{len(suppliers)} total"),
+        table(["Source", "Seen today"], rows) if rows else paragraph("No sources yet."),
         paragraph(_page_footer(page, page_count)),
-        paragraph("Tap a source below to manage it."),
     )
 
 
+
 def _destinations_rich(destinations: List[dict], page: int = 0) -> str:
-    from services.rich_messages import clip, paragraph, screen, table
+    from services.rich_messages import clip, link, paragraph, screen, table
 
     start, end, page_count, _, _ = _page_window(
         len(destinations), page, page_size=ab._DEST_PAGE_SIZE
     )
-    rows = [
-        [
-            _destination_icon(d),
-            clip(_destination_label(d), 18),
-            clip(_destination_health_note(d).strip(" —") or "Healthy", 16),
-        ]
-        for d in destinations[start:end]
-    ]
+    rows = []
+    for d in destinations[start:end]:
+        name = _destination_label(d)
+        if not d.get("active"):
+            name += " (paused)"
+        elif d.get("is_dead"):
+            name += " (dead)"
+        health = _destination_health_note(d).strip(" —") or "Healthy"
+        rows.append([
+            link(clip(name, 22), destination_open_url(d.get("chat_id"))),
+            clip(health, 16),
+        ])
     active_count = sum(1 for d in destinations if d.get("active"))
     return screen(
-        "📥 Destinations",
+        "Destinations",
         paragraph(
-            f"Configured: {len(destinations)} ({active_count} active) · "
+            f"{len(destinations)} total ({active_count} active) · "
             f"Main Channel: {ab.get_dest_channel() or '(None)'}"
         ),
-        table(["", "Destination", "Health"], rows)
-        if rows
-        else paragraph("No destinations yet."),
+        table(["Destination", "Health"], rows)
+        if rows else paragraph("No destinations yet."),
         paragraph(_page_footer(page, page_count)),
-        paragraph("Tap a destination below to manage settings."),
     )
 
 
@@ -875,12 +946,13 @@ async def _forwarders_rich() -> str:
     )
 
 
+
 def _status_rich() -> str:
     from services.rich_messages import clip, details, paragraph, screen, table
 
     stats = ab.db.get_today_stats()
     totals = table(
-        ["Metric", "Today"],
+        ["Today", "Count"],
         [
             ["🟢 Published", stats["published"]],
             ["🟡 Pending", stats["pending"]],
@@ -889,39 +961,36 @@ def _status_rich() -> str:
             ["Active sources", stats["active_suppliers"]],
         ],
     )
+    blocks = [totals]
     supplier_rows = [
         [
             clip(ab._pretty_source(s.get("channel_username"), s.get("supplier_display_name")), 14),
-            s["processed"],
-            s["published"],
-            s["skipped"],
+            s["processed"], s["published"], s["skipped"],
         ]
         for s in stats["supplier_breakdown"]
         if s["processed"] or s["published"] or s["skipped"]
     ]
+    if supplier_rows:
+        blocks.append(details(
+            "By Source", table(["Source", "Seen", "Pub", "Skip"], supplier_rows)
+        ))
     reason_rows = [
         [str(r).replace("_", " "), c] for r, c in stats["skip_reasons"].items()
     ]
-    blocks = [totals]
-    if supplier_rows:
-        blocks.append(
-            details(
-                "By Source",
-                table(["Source", "Seen", "Pub", "Skip"], supplier_rows),
-            )
-        )
     if reason_rows:
         blocks.append(details("Skip Breakdown", table(["Reason", "Count"], reason_rows)))
     try:
-        import services.ai_rephraser as ai_rephraser
-
-        ai = ai_rephraser.provider_stats()
-        ai_rows = [
-            [name.title(), (ai.get(name) or [0, 0])[0], (ai.get(name) or [0, 0])[1]]
-            for name in ("groq", "gemini", "openrouter")
-        ]
-        blocks.append(details("AI Providers", table(["Provider", "Served", "Failed"], ai_rows)))
+        dest_rows = []
+        for d in ab.db.get_destination_health():
+            health = _destination_health_note(d).strip(" —") or "Healthy"
+            dest_rows.append([clip(_destination_label(d), 18), clip(health, 16)])
+        if dest_rows:
+            blocks.append(details(
+                "Destination Health", table(["Destination", "Health"], dest_rows)
+            ))
     except Exception:
         pass
     banner = paragraph("🟡 Paused — auto-publishing stopped") if ab.db.is_paused() else ""
-    return screen("📊 Status — today (UTC)", banner, *blocks)
+    return screen("Status — today (UTC)", banner, *blocks)
+
+

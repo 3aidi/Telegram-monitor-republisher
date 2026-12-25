@@ -12,11 +12,11 @@ ACCESS_DENIED = "⛔ Unauthorized access."
 UNAUTHORIZED = "⛔ Unauthorized"
 UNKNOWN_ACTION = "Unknown action"
 CANCELLED = "Cancelled"
-BTN_HOME = "🏠 Home"
-BTN_BACK = "⬅ Back"
+BTN_HOME = "Home"
+BTN_BACK = "Back"
 BTN_CANCEL = "Cancel"
-BTN_NEXT = "Next ➡"
-BTN_PREV = "⬅ Prev"
+BTN_NEXT = "Next"
+BTN_PREV = "Prev"
 NOT_FOUND_LISTING = "Listing not found."
 
 # ═══════════════════════════ HOME & NAVIGATION ═══════════════════════════
@@ -113,8 +113,8 @@ BTN_SKIP_ALL = "⏭️ Skip All Pending"
 BTN_SKIP_ALL_YES = "Yes, Skip All"
 SKIP_ALL_CONFIRM = "⚠️ **Skip all {count} pending listing(s)?**\n\nAll current pending items will be moved to skipped."
 SKIP_ALL_DONE = "⏭️ **Skipped {count} pending listing(s).**\nReview queue finished."
-BTN_VIEW_BUYER = "Source ↗"
-BTN_VIEW_DEST = "Post ↗"
+BTN_VIEW_BUYER = "Source"
+BTN_VIEW_DEST = "Post"
 
 # ═══════════════════════════ PREVIEW & EDITING ═══════════════════════════
 PREVIEW = "📄 **Preview of Listing #{id}**\n\n{text}"
@@ -162,7 +162,7 @@ DUP_BURST = (
 )
 
 # ═══════════════════════════ SKIPPED LIST ═══════════════════════════
-SKIPPED_TITLE = "🔴 **Skipped** — tap one to see why before re-reviewing:\n"
+SKIPPED_TITLE = "**Skipped**\nTap a number for manual review:\n"
 SKIPPED_DROPPED_INFO = "\n_({dropped} more recent skip(s) not re-reviewable — no listing linked.)_"
 SKIPPED_NONE_OPEN = "\n_None of the recent skips can be re-opened._"
 SKIPPED_EMPTY = "✅ No skipped messages logged."
@@ -170,7 +170,7 @@ SKIP_NOT_FOUND = "Skip not found or already processed."
 SKIP_INVALID = "Invalid skip ID."
 
 # ═══════════════════════════ PUBLISHED LIST & POST LOOKUP ═══════════════════════════
-PUBLISHED_TITLE = "🟢 **Published**\n↗ opens the post / buyer. Sold asks first:"
+PUBLISHED_TITLE = "**Published**\nTap a number to mark sold:"
 PUBLISHED_EMPTY = "📜 No published posts yet."
 BTN_SEARCH_POST = "Search Post"
 SEARCH_PROMPT = "🔍 Search post — send number (e.g. `12` or `/post 12`)."
@@ -295,7 +295,7 @@ DEST_V_DEAD = "🔴 Inactive (banned or private)"
 DEST_V_FLAPPING = "⚠️ Flapping — {pct:.0f}% failed"
 DEST_V_FAILING = "⚠️ Failing — {pct:.0f}% failed"
 DEST_V_OK = "🟢 Healthy"
-BTN_OPEN_CHAT = "Open Chat ↗"
+BTN_OPEN_CHAT = "Open Chat"
 BTN_PAUSE_TRAILING = "Pause"
 DEST_NOT_FOUND = "Destination not found."
 DEST_DELETE_ASK = (

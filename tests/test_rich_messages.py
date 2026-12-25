@@ -106,11 +106,10 @@ class TestRichTablePhoneFit(unittest.TestCase):
             page=0,
             total=2,
         )
-        # No wide status words in cells (title keeps "🟢 Published").
-        self.assertNotIn("<td>🟢 Published</td>", html)
-        self.assertNotIn("<td>⚪ Sold</td>", html)
-        self.assertIn("<td>🟢</td>", html)
-        self.assertIn("<td>⚪</td>", html)
+        # v3: no status ball column at all; buyer clipped.
+        self.assertNotIn("🟢", html)
+        self.assertNotIn("⚪", html)
+        self.assertIn("<th>Buyer</th>", html)
         self.assertNotIn("AVeryLongSourceNameHere", html)
         self.assertIn("…", html)
 

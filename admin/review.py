@@ -38,25 +38,31 @@ def _relative_time(iso_ts: Optional[str]) -> str:
     return f"{days // 7}w ago"
 
 
+
+def _age_short(iso_ts) -> str:
+    """Age without the ' ago' suffix, for table cells ('5m', '2h', '3d')."""
+    age = _relative_time(iso_ts)
+    return "now" if age == "just now" else age.replace(" ago", "")
+
+
+def _number_grid(buttons, per_row=4):
+    return [buttons[i:i + per_row] for i in range(0, len(buttons), per_row)]
+
+
 def _skipped_digest(
     skips: List[dict], page: int = 0, total: Optional[int] = None
 ) -> Tuple[str, List[List[object]]]:
-    """Buttons-only recent-skips list.
+    """Skipped list: compact number grid for manual review (4 per row).
 
-    The body is intentionally short: each Re-review button label carries
-    reason -- supplier -- age ('duplicate -- @kycgroupke -- 2h ago'). Skips
-    with no linked listing can't be reopened, so those drop to a one-line
-    count instead of a dead text entry."""
+    No reason and no source on this screen (Mahmoud, 25 Dec): the rich
+    table above carries #/Platform/Age with the # linking to the source
+    message; these buttons only pick which skip to re-review. Skips with
+    no linked listing can't be reopened, so they drop to a count."""
     reopenable = [k for k in skips if k.get("listing_id")]
-    buttons = []
-    for k in reopenable:
-        reason = (k.get("reason") or "unknown").replace("_", " ")
-        src = ab._pretty_source(k.get("channel_username"), k.get("display_name")) or "?"
-        age = _relative_time(k.get("timestamp"))
-        label = f"{reason} -- {src}"
-        if age:
-            label += f" -- {age}"
-        buttons.append([Button.inline(label, data=f"reskip:{k['skip_id']}")])
+    grid = _number_grid([
+        Button.inline(f"#{k['skip_id']}", data=f"reskip:{k['skip_id']}")
+        for k in reopenable
+    ])
     text = ab.texts.SKIPPED_TITLE
     if reopenable:
         dropped = len(skips) - len(reopenable)
@@ -64,9 +70,10 @@ def _skipped_digest(
             text += ab.texts.SKIPPED_DROPPED_INFO.format(dropped=dropped)
     else:
         text += ab.texts.SKIPPED_NONE_OPEN
+    buttons = list(grid)
     if total is not None:
         total = max(int(total), len(skips))
-        _, _, page_count, _, _ = ab._page_window(total, page)
+        _, _, page_count, _, _ = ab._page_window(total, page, page_size=ab._LIST_PAGE_SIZE)
         footer = ab._page_footer(page, page_count)
         if footer:
             text += f"\n\n{footer}"
@@ -75,37 +82,28 @@ def _skipped_digest(
     return text, buttons
 
 
+
 def _published_digest(
     rows: List[dict], page: int = 0, total: Optional[int] = None
 ) -> Tuple[str, List[List[object]]]:
-    """Buttons-only published list: per post ONE row of two no-emoji URL buttons.
+    """Published list: red Sold number grid (4 per row), nothing else.
 
-    Button A links the post's #number to the published post in our channel;
-    Button B links the source group/channel name to the original source post.
-    No text lines: the button labels carry all the meaning."""
+    Post/buyer links live inside the rich table cells now, so the only
+    buttons left are the Sold actions — tap a number to mark it sold
+    (the sold: confirm flow itself is unchanged)."""
     text = ab.texts.PUBLISHED_TITLE
-    buttons = []
-    for p in rows:
-        post_num = p.get("post_number")
-        num_disp = f"#{post_num} ↗" if post_num is not None else f"Listing {p.get('id')} ↗"
-        src_disp = ab._pretty_source(p.get("supplier_username"), p.get("supplier_display_name"))
-        if not src_disp or src_disp == "?":
-            platform = (p.get("platform_name") or p.get("game_name") or "").title()
-            src_disp = platform or "Source"
-        src_url = ab._source_url(p)
-        dest_url = ab._destination_url(p)
-        row = []
-        if dest_url:
-            row.append(Button.url(num_disp, dest_url))
-        if src_url:
-            row.append(Button.url(f"{src_disp} ↗", src_url))
-        if p.get("published_message_id") and p.get("status") != "sold":
-            row.append(Button.inline(ab.texts.BTN_SOLD, data=f"sold:{p['id']}", style="danger"))
-        if row:
-            buttons.append(row)
+    grid = _number_grid([
+        Button.inline(
+            f"#{p['post_number']}" if p.get("post_number") is not None else f"#{p['id']}",
+            data=f"sold:{p['id']}", style="danger",
+        )
+        for p in rows
+        if p.get("published_message_id") and p.get("status") != "sold"
+    ])
+    buttons = list(grid)
     if total is not None:
         total = max(int(total), len(rows))
-        _, _, page_count, _, _ = ab._page_window(total, page)
+        _, _, page_count, _, _ = ab._page_window(total, page, page_size=ab._LIST_PAGE_SIZE)
         footer = ab._page_footer(page, page_count)
         if footer:
             text += f"\n\n{footer}"
@@ -421,61 +419,67 @@ async def _activate_authenticated_forwarder(bot: TelegramClient) -> Optional[str
     return acct.get("display_name") or acct.get("phone")
 
 
+
 def _published_rich(rows: List[dict], page: int = 0, total: Optional[int] = None) -> str:
-    from services.rich_messages import clip, paragraph, screen, table
+    from services.rich_messages import clip, link, paragraph, screen, table
 
     body = []
     for p in rows:
-        src = ab._pretty_source(p.get("supplier_username"), p.get("supplier_display_name"))
-        if not src or src == "?":
-            src = (p.get("platform_name") or p.get("game_name") or "Source").title()
-        body.append(
-            [
-                f"#{p['post_number']}" if p.get("post_number") is not None else p.get("id"),
-                clip(src, 14),
-                clip((p.get("platform_name") or "").title(), 10),
-                # Ball only: "🟢 Published" squeezed the last column
-                # off a phone screen. Buttons below carry the detail.
-                "⚪" if p.get("status") == "sold" else "🟢",
-            ]
-        )
+        num = f"#{p['post_number']}" if p.get("post_number") is not None else f"#{p.get('id')}"
+        buyer = ab._pretty_source(p.get("supplier_username"), p.get("supplier_display_name"))
+        if not buyer or buyer == "?":
+            buyer = "—"
+        body.append([
+            link(num, ab._destination_url(p)),
+            link(clip(buyer, 7), ab._source_url(p)),
+            clip((p.get("platform_name") or p.get("game_name") or "").title(), 10),
+            _age_short(p.get("created_at")),
+        ])
     footer = ""
     if total is not None:
-        _, _, page_count, _, _ = ab._page_window(max(int(total), len(rows)), page)
+        _, _, page_count, _, _ = ab._page_window(
+            max(int(total), len(rows)), page, page_size=ab._LIST_PAGE_SIZE
+        )
         footer = ab._page_footer(page, page_count)
     return screen(
-        "🟢 Published",
-        table(["#", "Source", "Platform", ""], body)
-        if body
-        else paragraph("Nothing published yet."),
+        "Published",
+        table(["#", "Buyer", "Platform", "Age"], body)
+        if body else paragraph("Nothing published yet."),
+        paragraph("Tap a number below to mark sold."),
         paragraph(footer),
     )
+
 
 
 def _skipped_rich(skips: List[dict], page: int = 0, total: Optional[int] = None) -> str:
-    from services.rich_messages import clip, paragraph, screen, table
+    from services.rich_messages import clip, link, paragraph, screen, table
 
-    body = [
-        [
-            clip((k.get("reason") or "unknown").replace("_", " "), 16),
-            clip(
-                ab._pretty_source(k.get("channel_username"), k.get("display_name"))
-                or "?",
-                14,
-            ),
-            _relative_time(k.get("timestamp")),
-        ]
-        for k in skips
-    ]
+    body = []
+    for k in skips:
+        src_ref = k.get("channel_username")
+        src_url = None
+        if src_ref and k.get("message_id"):
+            ref = str(src_ref)
+            if not ref.startswith("@") and not ref.startswith("-100"):
+                ref = f"@{ref}"
+            src_url = ab._tgram_chat_link(ref, k.get("message_id")) if hasattr(ab, "_tgram_chat_link") else None
+        body.append([
+            link(f"#{k['skip_id']}", src_url),
+            clip((k.get("platform_name") or k.get("game_name") or "—").title(), 10),
+            _age_short(k.get("timestamp")),
+        ])
     footer = ""
     if total is not None:
-        _, _, page_count, _, _ = ab._page_window(max(int(total), len(skips)), page)
+        _, _, page_count, _, _ = ab._page_window(
+            max(int(total), len(skips)), page, page_size=ab._LIST_PAGE_SIZE
+        )
         footer = ab._page_footer(page, page_count)
     return screen(
-        "🔴 Skipped",
-        table(["Reason", "Source", "Age"], body)
-        if body
-        else paragraph("Nothing skipped."),
+        "Skipped",
+        table(["#", "Platform", "Age"], body)
+        if body else paragraph("Nothing skipped."),
+        paragraph("Tap a number below for manual review."),
         paragraph(footer),
-        paragraph("Tap a row button below to re-review."),
     )
+
+

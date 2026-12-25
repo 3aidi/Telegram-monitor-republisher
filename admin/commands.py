@@ -14,8 +14,9 @@ def register(bot, check_admin):
     async def handle_start(event):
         if not await check_admin(event):
             return
-        await event.reply(
-            ab._home_text(), buttons=ab._home_inline_keyboard(), parse_mode="html"
+        await ab._reply_rich_or_text(
+            event, ab._home_rich(), ab._home_text(),
+            buttons=ab._home_inline_keyboard(), parse_mode="html",
         )
 
     @bot.on(events.NewMessage(pattern=r"^(?:/help|❓ Help)$"))
@@ -321,7 +322,7 @@ def register(bot, check_admin):
     async def handle_skipped(event):
         if not await check_admin(event):
             return
-        skips = ab.db.get_skipped_listings(limit=ab._PAGE_SIZE, offset=0)
+        skips = ab.db.get_skipped_listings(limit=ab._LIST_PAGE_SIZE, offset=0)
         if not skips:
             await event.reply(ab.texts.SKIPPED_EMPTY, buttons=ab._home_keyboard())
             return
@@ -337,7 +338,7 @@ def register(bot, check_admin):
     async def handle_published(event):
         if not await check_admin(event):
             return
-        rows = ab.db.get_published_listings(limit=ab._PAGE_SIZE, offset=0)
+        rows = ab.db.get_published_listings(limit=ab._LIST_PAGE_SIZE, offset=0)
         if not rows:
             await event.reply(ab.texts.PUBLISHED_EMPTY, buttons=ab._home_keyboard())
             return

@@ -363,6 +363,9 @@ _last_deleted_header: Optional[dict] = None
 
 
 _PAGE_SIZE = 6
+# Published/Skipped: 8/page (Mahmoud, 25 Dec) — compact number grids below
+# the table keep 8 rows short.
+_LIST_PAGE_SIZE = 8
 # Destinations match Sources/Skipped at 6/page: at 15 the list ran to
 # ~19 buttons/screen, the last crowded list left in the admin bot.
 _DEST_PAGE_SIZE = 6
@@ -398,6 +401,7 @@ _LAZY_REEXPORTS = {
     "_home_keyboard": ("admin.ui", "_home_keyboard"),
     "_refresh_home_keyboard": ("admin.ui", "_refresh_home_keyboard"),
     "_source_url": ("admin.ui", "_source_url"),
+    "_tgram_chat_link": ("admin.ui", "_tgram_chat_link"),
     "_destination_url": ("admin.ui", "_destination_url"),
     "_channel_view_buttons": ("admin.ui", "_channel_view_buttons"),
     "_message_delete_send": ("admin.ui", "_message_delete_send"),
@@ -429,6 +433,9 @@ _LAZY_REEXPORTS = {
     "_run_set_main_channel_flow": ("admin.destinations_ui", "_run_set_main_channel_flow"),
     "_home_button_row": ("admin.destinations_ui", "_home_button_row"),
     "_home_text": ("admin.destinations_ui", "_home_text"),
+    "_home_rich": ("admin.destinations_ui", "_home_rich"),
+    "_sources_manage_buttons": ("admin.destinations_ui", "_sources_manage_buttons"),
+    "_destinations_manage_buttons": ("admin.destinations_ui", "_destinations_manage_buttons"),
     "_home_inline_keyboard": ("admin.destinations_ui", "_home_inline_keyboard"),
     "_help_text": ("admin.destinations_ui", "_help_text"),
     "_status_report_text": ("admin.destinations_ui", "_status_report_text"),
@@ -513,7 +520,7 @@ def setup_admin_handlers(bot: TelegramClient) -> None:
 
     @bot.on(events.CallbackQuery)
     async def handle_callback(event):
-        from admin.destinations_ui import _home_inline_keyboard, _home_text
+        from admin.destinations_ui import _home_inline_keyboard, _home_rich, _home_text
         from admin.ui import _message_delete_send
         # Answer each callback at most once: branches that answer with a
         # toast/alert win; _message_edit_in_place answers the rest before
@@ -552,7 +559,7 @@ def setup_admin_handlers(bot: TelegramClient) -> None:
         # Stale V2 token fallback: reset to original menu
         if any(data_str.startswith(p) for p in ("nav:", "rev:", "dlv:", "src:", "skp:", "sys:", "post:")):
             await event.answer("Restoring menu...")
-            await _message_delete_send(event, _home_text(), buttons=_home_inline_keyboard())
+            await _message_delete_send(event, _home_text(), buttons=_home_inline_keyboard(), parse_mode="html", rich_html=_home_rich())
             return
 
         # Domain callback handlers (admin/callbacks/); listings last because
