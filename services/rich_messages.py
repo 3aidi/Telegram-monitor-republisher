@@ -20,6 +20,18 @@ def esc(value) -> str:
     return html.escape("" if value is None else str(value), quote=False)
 
 
+def clip(value, limit: int) -> str:
+    """Truncate a table cell so columns fit a phone screen.
+
+    Rich tables size columns to content; one long source name squeezes
+    the last column off-screen (Published status wrapped as "Pu/d").
+    """
+    text = "" if value is None else str(value)
+    if len(text) <= limit:
+        return text
+    return text[: max(limit - 1, 1)].rstrip() + "…"
+
+
 def table(headers: Sequence, rows: Sequence[Sequence]) -> str:
     """Bordered striped table; cells are escaped plain text."""
     head = "".join(f"<th>{esc(h)}</th>" for h in headers)

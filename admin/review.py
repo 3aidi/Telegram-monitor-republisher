@@ -422,7 +422,7 @@ async def _activate_authenticated_forwarder(bot: TelegramClient) -> Optional[str
 
 
 def _published_rich(rows: List[dict], page: int = 0, total: Optional[int] = None) -> str:
-    from services.rich_messages import paragraph, screen, table
+    from services.rich_messages import clip, paragraph, screen, table
 
     body = []
     for p in rows:
@@ -432,9 +432,11 @@ def _published_rich(rows: List[dict], page: int = 0, total: Optional[int] = None
         body.append(
             [
                 f"#{p['post_number']}" if p.get("post_number") is not None else p.get("id"),
-                src,
-                (p.get("platform_name") or "").title(),
-                "⚪ Sold" if p.get("status") == "sold" else "🟢 Published",
+                clip(src, 14),
+                clip((p.get("platform_name") or "").title(), 10),
+                # Ball only: "🟢 Published" squeezed the last column
+                # off a phone screen. Buttons below carry the detail.
+                "⚪" if p.get("status") == "sold" else "🟢",
             ]
         )
     footer = ""
@@ -443,7 +445,7 @@ def _published_rich(rows: List[dict], page: int = 0, total: Optional[int] = None
         footer = ab._page_footer(page, page_count)
     return screen(
         "🟢 Published",
-        table(["Post", "Source", "Platform", "Status"], body)
+        table(["#", "Source", "Platform", ""], body)
         if body
         else paragraph("Nothing published yet."),
         paragraph(footer),
@@ -451,12 +453,16 @@ def _published_rich(rows: List[dict], page: int = 0, total: Optional[int] = None
 
 
 def _skipped_rich(skips: List[dict], page: int = 0, total: Optional[int] = None) -> str:
-    from services.rich_messages import paragraph, screen, table
+    from services.rich_messages import clip, paragraph, screen, table
 
     body = [
         [
-            (k.get("reason") or "unknown").replace("_", " "),
-            ab._pretty_source(k.get("channel_username"), k.get("display_name")) or "?",
+            clip((k.get("reason") or "unknown").replace("_", " "), 16),
+            clip(
+                ab._pretty_source(k.get("channel_username"), k.get("display_name"))
+                or "?",
+                14,
+            ),
             _relative_time(k.get("timestamp")),
         ]
         for k in skips

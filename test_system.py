@@ -33,7 +33,11 @@ from tests.test_edit_in_place import (  # noqa: F401
     TestEditInPlaceNavigation,
 )
 
-from tests.test_rich_messages import TestRichBuilder  # noqa: F401
+from tests.test_rich_messages import (  # noqa: F401
+    TestBotOwnMessageNotUnauthorized,
+    TestRichBuilder,
+    TestRichTablePhoneFit,
+)
 
 from tests.test_chat_picker import TestChatPicker  # noqa: F401
 

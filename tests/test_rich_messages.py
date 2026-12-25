@@ -69,3 +69,76 @@ class TestRichBuilder(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestRichTablePhoneFit(unittest.TestCase):
+    """25 Dec screenshot: Published table's last column squeezed off-screen."""
+
+    def test_clip_truncates_long_cells(self):
+        self.assertEqual(rich.clip("@PAYMENTS", 14), "@PAYMENTS")
+        clipped = rich.clip("@AVeryLongSourceNameHere", 14)
+        self.assertLessEqual(len(clipped), 14)
+        self.assertTrue(clipped.endswith("…"))
+        self.assertEqual(rich.clip(None, 14), "")
+
+    def test_published_table_status_is_ball_only_and_cells_clipped(self):
+        import admin.review as review
+
+        html = review._published_rich(
+            [
+                {
+                    "id": 1,
+                    "post_number": 1698,
+                    "supplier_username": "PAYMENTS",
+                    "supplier_display_name": None,
+                    "platform_name": "n26",
+                    "status": "published",
+                },
+                {
+                    "id": 2,
+                    "post_number": 1699,
+                    "supplier_username": "AVeryLongSourceNameHere",
+                    "supplier_display_name": None,
+                    "platform_name": "someplatform",
+                    "status": "sold",
+                },
+            ],
+            page=0,
+            total=2,
+        )
+        # No wide status words in cells (title keeps "🟢 Published").
+        self.assertNotIn("<td>🟢 Published</td>", html)
+        self.assertNotIn("<td>⚪ Sold</td>", html)
+        self.assertIn("<td>🟢</td>", html)
+        self.assertIn("<td>⚪</td>", html)
+        self.assertNotIn("AVeryLongSourceNameHere", html)
+        self.assertIn("…", html)
+
+
+class TestBotOwnMessageNotUnauthorized(unittest.TestCase):
+    """25 Dec screenshot: bot replied ACCESS_DENIED to its own rich screen.
+
+    Rich tables are sent via the Bot API (separate session), so the
+    Telethon bot client receives its own message as an outgoing
+    NewMessage; the wizard catch-all handlers then ran check_admin with
+    sender_id == the bot itself.
+    """
+
+    def test_outgoing_bot_message_gets_no_access_denied_reply(self):
+        import types
+
+        import admin_bot
+        from tests._common import _P5FakeBot, _dispatch_wizard
+
+        fake_bot = _P5FakeBot()
+        admin_bot.setup_admin_handlers(fake_bot)
+        outgoing = types.SimpleNamespace(out=True, id=99, fwd_from=None, action=None)
+        event = asyncio.run(
+            _dispatch_wizard(
+                fake_bot,
+                "🟢 Published",
+                sender_id=424242,  # the bot itself, not the admin
+                message=outgoing,
+            )
+        )
+        self.assertEqual(event.replies, [])
