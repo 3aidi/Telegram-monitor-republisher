@@ -809,13 +809,13 @@ def _status_report_text() -> str:
 
 # ---- Rich Message table variants (Bot API 10.1; text fallback kept) ----
 def _sources_rich(suppliers: List[dict], page: int = 0) -> str:
-    from services.rich_messages import paragraph, screen, table
+    from services.rich_messages import clip, paragraph, screen, table
 
     start, end, page_count, _, _ = _page_window(len(suppliers), page)
     rows = [
         [
             ab._source_status_icon(s),
-            ab._pretty_source(s.get("channel_username"), s.get("display_name")),
+            clip(ab._pretty_source(s.get("channel_username"), s.get("display_name")), 18),
             "Active" if s.get("active") else "Paused",
         ]
         for s in suppliers[start:end]
@@ -829,7 +829,7 @@ def _sources_rich(suppliers: List[dict], page: int = 0) -> str:
 
 
 def _destinations_rich(destinations: List[dict], page: int = 0) -> str:
-    from services.rich_messages import paragraph, screen, table
+    from services.rich_messages import clip, paragraph, screen, table
 
     start, end, page_count, _, _ = _page_window(
         len(destinations), page, page_size=ab._DEST_PAGE_SIZE
@@ -837,8 +837,8 @@ def _destinations_rich(destinations: List[dict], page: int = 0) -> str:
     rows = [
         [
             _destination_icon(d),
-            _destination_label(d),
-            (_destination_health_note(d).strip(" —") or "Healthy"),
+            clip(_destination_label(d), 18),
+            clip(_destination_health_note(d).strip(" —") or "Healthy", 16),
         ]
         for d in destinations[start:end]
     ]
@@ -858,12 +858,12 @@ def _destinations_rich(destinations: List[dict], page: int = 0) -> str:
 
 
 async def _forwarders_rich() -> str:
-    from services.rich_messages import paragraph, screen, table
+    from services.rich_messages import clip, paragraph, screen, table
 
     accounts = await ab.db.run_async(ab.db.list_forward_accounts)
     connected = _connected_session_names()
     rows = [
-        [idx, _forwarder_display(acct), _forwarder_status(acct, idx, connected)]
+        [idx, clip(_forwarder_display(acct), 18), _forwarder_status(acct, idx, connected)]
         for idx, acct in enumerate(accounts, start=1)
     ]
     return screen(
@@ -876,7 +876,7 @@ async def _forwarders_rich() -> str:
 
 
 def _status_rich() -> str:
-    from services.rich_messages import details, paragraph, screen, table
+    from services.rich_messages import clip, details, paragraph, screen, table
 
     stats = ab.db.get_today_stats()
     totals = table(
@@ -891,7 +891,7 @@ def _status_rich() -> str:
     )
     supplier_rows = [
         [
-            ab._pretty_source(s.get("channel_username"), s.get("supplier_display_name")),
+            clip(ab._pretty_source(s.get("channel_username"), s.get("supplier_display_name")), 14),
             s["processed"],
             s["published"],
             s["skipped"],
@@ -907,7 +907,7 @@ def _status_rich() -> str:
         blocks.append(
             details(
                 "By Source",
-                table(["Source", "Listings", "Published", "Skipped"], supplier_rows),
+                table(["Source", "Seen", "Pub", "Skip"], supplier_rows),
             )
         )
     if reason_rows:

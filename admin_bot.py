@@ -478,6 +478,14 @@ def setup_admin_handlers(bot: TelegramClient) -> None:
     _unauth_reply_ts: Dict[int, float] = {}
 
     async def check_admin(event) -> bool:
+        # The bot's own outgoing messages also reach these handlers
+        # (Telethon NewMessage defaults to incoming+outgoing), notably rich
+        # table screens sent via the Bot API from a separate session.
+        # sender_id is then the bot itself, which must never be answered
+        # with ACCESS_DENIED in the admin's chat.
+        _msg = getattr(event, "message", None)
+        if getattr(event, "out", None) or getattr(_msg, "out", None):
+            raise events.StopPropagation
         if event.sender_id != ADMIN_USER_ID:
             logger.warning(
                 "Message received from unauthorized sender_id %s (configured ADMIN_USER_ID is %s)",
