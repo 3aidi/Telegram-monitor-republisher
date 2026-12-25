@@ -1,4 +1,4 @@
-"""Admin UI v3/v3b: 8/page, links in tables, compact grids, Manage lists."""
+"""Admin UI v3/v3b (live): 8/page, links in tables, compact grids, Manage lists."""
 
 import unittest
 from datetime import datetime, timedelta, timezone
