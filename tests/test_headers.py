@@ -205,8 +205,8 @@ class TestCustomEmojiHeaders(unittest.TestCase):
         self.assertEqual(reply_labels[1], "🟢 Published")
         self.assertEqual(reply_labels[2], "🏠 Home")
         for data in ("home:pending", "home:published", "menu:sources",
-                      "menu:destinations", "home:skipped", "menu:status",
-                      "home:toggle", "home:sleep", "forwarders:view",
+                      "menu:destinations", "home:skipped",
+                      "home:toggle", "forwarders:view",
                       "menu:settings"):
             self.assertIn(data, inline_datas)
         # The command itself still works and is still registered in the bot menu.

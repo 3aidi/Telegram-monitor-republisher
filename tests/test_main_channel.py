@@ -66,7 +66,7 @@ class MainChannelConfigTests(unittest.TestCase):
         works as a typed command but is not in the menu."""
         commands = [c for c, _ in self.admin_bot.BOT_MENU]
         self.assertEqual(commands, ["start", "pending", "published",
-                                    "sources", "destinations", "status"])
+                                    "sources", "destinations"])
 
     def test_main_channel_button_lives_in_settings(self):
         """Main Channel moved from Destinations to Settings."""

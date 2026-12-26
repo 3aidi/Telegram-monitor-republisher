@@ -1826,7 +1826,7 @@ class TestMonitorSystem(unittest.TestCase):
             self.assertNotIn("💤 Away", home)
             self.assertNotIn("☀️ Online", home)
             db.set_buyer_asleep(True, db_path=TEST_DB)
-            self.assertIn("💤 Away", admin_bot._home_text())
+            self.assertNotIn("Away", admin_bot._home_text())
             db.set_buyer_asleep(False, db_path=TEST_DB)
         finally:
             db.DEFAULT_DB_PATH = old_default
@@ -1961,7 +1961,7 @@ class TestMonitorSystem(unittest.TestCase):
         self.assertIn("Tap a source", text)
 
         empty = admin_bot._sources_menu_text([])
-        self.assertIn("No sources configured yet", empty)
+        self.assertIn("No sources yet", empty)
         self.assertNotIn("📋", empty)
 
     def test_sources_buttons_labels(self):
@@ -1976,13 +1976,13 @@ class TestMonitorSystem(unittest.TestCase):
         ]
         buttons = admin_bot._sources_buttons(suppliers)
         self.assertEqual(len(buttons), 3, "Manage + Add + Home")
-        self.assertEqual([b.text for b in buttons[0]], ["Manage Sources"])
+        self.assertEqual([b.text for b in buttons[0]], ["⚙️ Manage Sources"])
         manage = admin_bot._sources_manage_buttons(suppliers)
         self.assertIn("@kycgroupke", manage[0][0].text)
         self.assertIn("Unresolved Chan", manage[1][0].text)
         self.assertIn("-1004567890", manage[2][0].text)
-        self.assertEqual([b.text for b in buttons[1]], ["Add Source"])
-        self.assertEqual([b.text for b in buttons[2]], ["Home"])
+        self.assertEqual([b.text for b in buttons[1]], ["➕ Add Source"])
+        self.assertEqual([b.text for b in buttons[2]], ["🏠 Home"])
         self.assertEqual(buttons[2][0].data.decode(), "menu:home")
 
     def test_page_window_boundaries(self):
@@ -2009,22 +2009,22 @@ class TestMonitorSystem(unittest.TestCase):
 
         self.assertEqual(admin_bot._nav_row("sup", 0, 1), [], "no nav row on a single page")
         row = admin_bot._nav_row("sup", 0, 1, back_data="menu:home")[0]
-        self.assertEqual([b.text for b in row], ["Back"])
+        self.assertEqual([b.text for b in row], ["⬅️ Back"])
         self.assertEqual([b.data.decode() for b in row], ["menu:home"])
         self.assertEqual(admin_bot._page_footer(0, 1), "")
         self.assertEqual(admin_bot._page_footer(1, 3), "Page 2 of 3")
 
         row = admin_bot._nav_row("sup", 0, 3)[0]
-        self.assertEqual([b.text for b in row], ["Next"])
+        self.assertEqual([b.text for b in row], ["Next ➡️"])
         self.assertEqual([b.data.decode() for b in row], ["sup:page:1"])
         row = admin_bot._nav_row("sup", 0, 3, back_data="menu:home")[0]
-        self.assertEqual([b.text for b in row], ["Next"])
+        self.assertEqual([b.text for b in row], ["Next ➡️"])
         self.assertEqual([b.data.decode() for b in row], ["sup:page:1"])
         row = admin_bot._nav_row("sup", 1, 3)[0]
-        self.assertEqual([b.text for b in row], ["Prev", "Next"])
+        self.assertEqual([b.text for b in row], ["⬅️ Prev", "Next ➡️"])
         self.assertEqual([b.data.decode() for b in row], ["sup:page:0", "sup:page:2"])
         row = admin_bot._nav_row("dest", 2, 3)[0]
-        self.assertEqual([b.text for b in row], ["Prev"])
+        self.assertEqual([b.text for b in row], ["⬅️ Prev"])
         self.assertEqual([b.data.decode() for b in row], ["dest:page:1"])
 
     def test_sources_buttons_pagination(self):
@@ -2039,17 +2039,17 @@ class TestMonitorSystem(unittest.TestCase):
 
         b0 = admin_bot._sources_buttons(suppliers, 0)
         self.assertEqual(len(b0), 4, "Next nav + Manage + Add + Home")
-        self.assertEqual([x.text for x in b0[0]], ["Next"])
+        self.assertEqual([x.text for x in b0[0]], ["Next ➡️"])
         self.assertEqual([x.data.decode() for x in b0[0]], ["sup:page:1"])
-        self.assertEqual(b0[1][0].text, "Manage Sources")
-        self.assertEqual(b0[2][0].text, "Add Source")
+        self.assertEqual(b0[1][0].text, "⚙️ Manage Sources")
+        self.assertEqual(b0[2][0].text, "➕ Add Source")
 
         b1 = admin_bot._sources_buttons(suppliers, 1)
-        self.assertEqual([x.text for x in b1[0]], ["Prev", "Next"])
+        self.assertEqual([x.text for x in b1[0]], ["⬅️ Prev", "Next ➡️"])
         self.assertEqual([x.data.decode() for x in b1[0]], ["sup:page:0", "sup:page:2"])
 
         b2 = admin_bot._sources_buttons(suppliers, 2)
-        self.assertEqual([x.text for x in b2[0]], ["Prev"])
+        self.assertEqual([x.text for x in b2[0]], ["⬅️ Prev"])
         manage = admin_bot._sources_manage_buttons(suppliers, 2)
         self.assertEqual(manage[0][0].data.decode(), "sup:13")
 
@@ -2069,7 +2069,7 @@ class TestMonitorSystem(unittest.TestCase):
         self.assertEqual(admin_bot._sources_menu_text(few, 0),
                          "Tap a source below to manage it.")
         self.assertEqual(admin_bot._sources_menu_text([], 0),
-                         "No sources configured yet.")
+                         "📡 No sources yet.")
 
     def test_destinations_buttons_pagination(self):
         """20 destinations → 6/6/6/2 across pages with dest:page:N nav.
@@ -2085,10 +2085,10 @@ class TestMonitorSystem(unittest.TestCase):
             for i in range(1, 21)
         ]
         b0 = admin_bot._destinations_buttons(dests, 0)
-        self.assertEqual(len(b0), 4, "Next + Manage + Add + Home")
-        self.assertEqual([x.text for x in b0[0]], ["Next"])
+        self.assertEqual(len(b0), 5, "Next + Manage + Add + Health + Home")
+        self.assertEqual([x.text for x in b0[0]], ["Next ➡️"])
         self.assertEqual([x.data.decode() for x in b0[0]], ["dest:page:1"])
-        self.assertEqual(b0[1][0].text, "Manage Destinations")
+        self.assertEqual(b0[1][0].text, "⚙️ Manage Destinations")
         self.assertEqual(b0[2][0].data.decode(), "destadd")
         manage = admin_bot._destinations_manage_buttons(dests, 0)
         self.assertEqual(manage[0][0].data.decode(), "dest:1")
@@ -2096,18 +2096,18 @@ class TestMonitorSystem(unittest.TestCase):
         self.assertIn("Page 1 of 4", admin_bot._destinations_menu_text(dests, 0))
 
         b1 = admin_bot._destinations_buttons(dests, 1)
-        self.assertEqual([x.text for x in b1[0]], ["Prev", "Next"])
+        self.assertEqual([x.text for x in b1[0]], ["⬅️ Prev", "Next ➡️"])
         self.assertEqual([x.data.decode() for x in b1[0]],
                          ["dest:page:0", "dest:page:2"])
 
         b3 = admin_bot._destinations_buttons(dests, 3)
-        self.assertEqual([x.text for x in b3[0]], ["Prev"])
+        self.assertEqual([x.text for x in b3[0]], ["⬅️ Prev"])
         self.assertEqual([x.data.decode() for x in b3[0]], ["dest:page:2"])
 
         small = admin_bot._destinations_buttons(dests[:5], 0)
-        self.assertEqual(len(small), 3, "Manage + Add + Home")
+        self.assertEqual(len(small), 4, "Manage + Add + Health + Home")
         self.assertEqual(small[1][0].data.decode(), "destadd")
-        self.assertEqual(small[2][0].data.decode(), "menu:home")
+        self.assertEqual(small[3][0].data.decode(), "menu:home")
 
     def test_skipped_digest_pagination(self):
         """skipped digest gets skip:page:N nav + footer when total is given."""
@@ -2126,13 +2126,13 @@ class TestMonitorSystem(unittest.TestCase):
 
         text, buttons = admin_bot._skipped_digest(skips, 0, total=13)
         self.assertIn("Page 1 of 2", text)
-        self.assertEqual([x.text for x in buttons[-2]], ["Next"])
+        self.assertEqual([x.text for x in buttons[-2]], ["Next ➡️"])
         self.assertEqual([x.data.decode() for x in buttons[-2]], ["skip:page:1"])
         self.assertEqual(buttons[-1][0].data.decode(), "menu:home")
 
         text, buttons = admin_bot._skipped_digest(skips, 1, total=13)
         self.assertIn("Page 2 of 2", text)
-        self.assertEqual([x.text for x in buttons[-2]], ["Prev"])
+        self.assertEqual([x.text for x in buttons[-2]], ["⬅️ Prev"])
 
     def test_published_digest_pagination(self):
         """published nav row sits BEFORE the Search Post row, uses pub:page:N."""
@@ -2156,7 +2156,7 @@ class TestMonitorSystem(unittest.TestCase):
             )
             self.assertEqual(buttons[nav_idx + 1][0].data.decode(), "published:search",
                              "nav must precede Search Post")
-            self.assertEqual(buttons[nav_idx + 1][0].text, "Search Post")
+            self.assertEqual(buttons[nav_idx + 1][0].text, "🔍 Search Post")
 
             text1, buttons1 = admin_bot._published_digest(rows[:3], 0, total=3)
             self.assertNotIn("Page", text1)
@@ -2180,7 +2180,7 @@ class TestMonitorSystem(unittest.TestCase):
         page = start // admin_bot._PAGE_SIZE
         self.assertEqual(page, 1)
         buttons = admin_bot._sources_buttons(shrunk, page)
-        self.assertEqual([x.text for x in buttons[0]], ["Prev"])
+        self.assertEqual([x.text for x in buttons[0]], ["⬅️ Prev"])
         # total=0 is safe (empty queue after last page tapped)
         self.assertEqual(admin_bot._page_window(0, 42), (0, 0, 1, False, False))
 
@@ -2281,7 +2281,7 @@ class TestMonitorSystem(unittest.TestCase):
         # Short caption header: no redundant "tap one to re-review", no
         # numbering, no snippet, no "Recently skipped".
         self.assertTrue(
-            text.strip().startswith("**Skipped**"),
+            text.strip().startswith("**🔴 Skipped**"),
             text,
         )
         self.assertNotIn("tap one to re-review", text)
@@ -2305,7 +2305,7 @@ class TestMonitorSystem(unittest.TestCase):
         self.assertIn("1 more recent skip(s) not re-reviewable", text)
 
         home = buttons[-1][0].text
-        self.assertEqual(home, "Home")
+        self.assertEqual(home, "🏠 Home")
 
     def test_skipped_digest_buttons_only_none_reopenable(self):
         """When no recent skip can be reopened, say so instead of showing an
@@ -2317,10 +2317,10 @@ class TestMonitorSystem(unittest.TestCase):
              "channel_username": "src_c", "display_name": None,
              "timestamp": None, "raw_text": "x"},
         ])
-        self.assertIn("**Skipped**", text)
+        self.assertIn("**🔴 Skipped**", text)
         self.assertIn("None of the recent skips can be re-opened", text)
         self.assertEqual(len(buttons), 1, "just the home row")
-        self.assertEqual(buttons[0][0].text, "Home")
+        self.assertEqual(buttons[0][0].text, "🏠 Home")
 
     def test_get_published_listings_joins_supplier(self):
         sid = db.add_supplier("trace_src", channel_id=-100777, db_path=TEST_DB)

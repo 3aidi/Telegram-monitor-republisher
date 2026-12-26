@@ -286,8 +286,8 @@ async def handle(bot, event, data_str):
             event,
             f"🗑 <b>Deleted {deleted_count} dead destination(s).</b>{left_msg}",
             buttons=[
-                [Button.inline("Check Health Again", data="desthealth:view", style="primary")],
-                [Button.inline("Destinations", data="menu:destinations")],
+                [Button.inline("🔄 Check Health Again", data="desthealth:view", style="primary")],
+                [Button.inline("📤 Destinations", data="menu:destinations")],
             ],
             parse_mode="html",
         )
@@ -299,7 +299,7 @@ async def handle(bot, event, data_str):
         text = ab.format_destination_health_report(rows)
         dead = [r for r in rows if r.get("is_dead")]
         health_btns = [
-            [Button.inline("⬅ Back to Status", data="menu:status"),
+            [Button.inline("⬅️ Destinations", data="menu:destinations"),
              Button.inline("🔄 Refresh", data="desthealth:view")],
             [Button.inline(ab.texts.BTN_HOME, data="menu:home")],
         ]
@@ -307,11 +307,8 @@ async def handle(bot, event, data_str):
             total_active = len([r for r in rows if r.get("active")])
             await ab._message_delete_send(
                 event,
-                f"📊 <b>Destination Health Check</b>\n\n"
-                f"✅ <b>All destinations are healthy!</b>\n"
-                f"• Total configured: {len(rows)}\n"
-                f"• Active: {total_active}\n"
-                f"• Delivering without persistent errors.",
+                f"📊 <b>Destination Health</b>\n"
+                f"🟢 All healthy · {total_active} active · {len(rows)} total",
                 buttons=health_btns,
                 parse_mode="html",
             )

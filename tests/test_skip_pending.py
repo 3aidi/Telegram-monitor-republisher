@@ -153,7 +153,7 @@ class TestSkipAllAndPendingExpiration(unittest.TestCase):
         import admin_bot
         menu = [c for c, _ in admin_bot.BOT_MENU]
         self.assertNotIn("skipall", menu)
-        self.assertEqual(len(menu), 6)
+        self.assertEqual(len(menu), 5)
 
     def test_admin_skip_all_pending_callback_flow(self):
         """Tapping skip_all_pending shows confirmation, confirm_skip_all_pending bulk skips, cancel restores."""

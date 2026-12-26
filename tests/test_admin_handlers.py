@@ -1459,8 +1459,7 @@ class TestPhase5Handlers(unittest.TestCase):
             await _dispatch_callback(self.bot, f"approve:{lid}", self.ADMIN)
 
             texts = self._sent_texts()
-            self.assertTrue(any("Review queue finished" in t for t in texts))
-            self.assertTrue(any("No pending listings right now" in t for t in texts))
+            self.assertTrue(any("Queue finished" in t for t in texts))
             self.assertFalse(any("Next Review" in t for t in texts),
                              "no card may be sent for an empty queue")
 
@@ -1485,7 +1484,7 @@ class TestPhase5Handlers(unittest.TestCase):
             self.assertTrue(any("Queued for retry" in t or "send failed" in t for t in texts))
             self.assertFalse(any("Next Review" in t for t in texts),
                              "failed publish must not advance the inbox")
-            self.assertFalse(any("Review queue finished" in t for t in texts))
+            self.assertFalse(any("Queue finished" in t for t in texts))
             self.assertNotIn(f"approve:{lid_b}", _all_button_datas(self.bot))
 
         asyncio.run(_run())

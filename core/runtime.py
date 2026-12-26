@@ -49,79 +49,49 @@ def destination_health_handle(chat_ref: Any) -> str:
 
 
 def format_destination_health_report(rows: list) -> str:
-    """Render a DM listing every destination that is not fully healthy.
+    """Clear, short health report: summary line, then one line per problem.
 
-    Safely caps output under Telegram's 4096 character limit when large batches
-    (e.g. 100+ channels) fail.
+    Healthy destinations are counted, not listed. Returns '' when every
+    destination is healthy (callers render the all-healthy screen).
     """
     dead = [r for r in rows if r.get("is_dead")]
-    flapping = [r for r in rows if r.get("is_flapping")]
-    throttled = [r for r in rows if r.get("is_throttled")]
-
+    flapping = [r for r in rows if r.get("is_flapping") and not r.get("is_dead")]
+    throttled = [r for r in rows if r.get("is_throttled")
+                 and not r.get("is_dead") and not r.get("is_flapping")]
     if not dead and not flapping and not throttled:
         return ""
-
+    healthy = len(rows) - len(dead) - len(flapping) - len(throttled)
     lines = [
-        "📊 <b>Destination health</b>",
-        "",
+        "📊 <b>Destination Health</b>",
+        f"🟢 {healthy} OK · 🔴 {len(dead)} dead · "
+        f"🟡 {len(flapping)} flaky · ⏳ {len(throttled)} waiting",
     ]
+    for r in sorted(dead, key=lambda x: -x.get("failures", 0))[:15]:
+        err = html.escape(
+            (r.get("last_error") or "unknown").split(" (caused by")[0][:60],
+            quote=False,
+        )
+        lines.append(
+            f"🔴 {destination_health_handle(r['chat_id'])} — "
+            f"{r.get('failures', 0)}/{r.get('attempts', 0)} failed · {err}"
+        )
+    if len(dead) > 15:
+        lines.append(f"…and {len(dead) - 15} more dead.")
+    for r in sorted(flapping, key=lambda x: -x.get("consecutive_failures", 0))[:15]:
+        lines.append(
+            f"🟡 {destination_health_handle(r['chat_id'])} — "
+            f"{r.get('fail_pct', 0):.0f}% failed"
+        )
+    if len(flapping) > 15:
+        lines.append(f"…and {len(flapping) - 15} more flaky.")
+    for r in sorted(throttled, key=lambda x: -x.get("deferred", 0))[:15]:
+        lines.append(
+            f"⏳ {destination_health_handle(r['chat_id'])} — "
+            f"{r.get('deferred', 0)} queued (rate limit)"
+        )
     if dead:
-        lines.append(f"<b>🔴 Not delivering at all ({len(dead)})</b>")
-        sorted_dead = sorted(dead, key=lambda x: -x["failures"])
-        shown_dead = sorted_dead[:15]
-        for r in shown_dead:
-            handle = destination_health_handle(r["chat_id"])
-            last = html.escape(
-                (r.get("last_error") or "unknown error").split(" (caused by")[0][:90],
-                quote=False,
-            )
-            lines.append(
-                f"• {handle}\n"
-                f"   {r['failures']}/{r['attempts']} failed · {r['fail_pct']:.0f}%\n"
-                f"   {last}"
-            )
-        if len(sorted_dead) > 15:
-            lines.append(
-                f"<i>...and {len(sorted_dead) - 15} more failing destination(s). "
-                f"Use the delete button below to remove all {len(dead)} dead channels.</i>"
-            )
-        lines.append("")
-    if flapping:
-        lines.append(f"<b>⚠️ Intermittent ({len(flapping)})</b>")
-        sorted_flapping = sorted(flapping, key=lambda x: -x["consecutive_failures"])
-        shown_flapping = sorted_flapping[:15]
-        for r in shown_flapping:
-            handle = destination_health_handle(r["chat_id"])
-            lines.append(
-                f"• {handle} — {r['fail_pct']:.0f}% fail, "
-                f"{r['consecutive_failures']} in a row (still succeeds sometimes)"
-            )
-        if len(sorted_flapping) > 15:
-            lines.append(f"<i>...and {len(sorted_flapping) - 15} more intermittent destination(s).</i>")
-        lines.append("")
-    if throttled:
-        lines.append(f"<b>🟡 Waiting on Telegram rate limit ({len(throttled)})</b>")
-        for r in sorted(throttled, key=lambda x: -x.get("deferred", 0)):
-            handle = destination_health_handle(r["chat_id"])
-            lines.append(
-                f"• {handle} — {r.get('deferred', 0)} queued, "
-                f"waiting for the rate limit to clear"
-            )
-        lines.append("")
-
-    if dead or flapping:
-        lines.append(
-            "Banned or private groups can never be delivered to. Disable or delete "
-            "them in Destinations so they stop being retried."
-        )
-    if throttled:
-        lines.append(
-            "Rate-limit waits are the forwarding account's fault, not the "
-            "group's — these will deliver on their own. Raise "
-            "FORWARD_PACING_SECONDS to queue fewer at once."
-        )
+        lines.append("Tip: delete dead ones below.")
     return "\n".join(lines)
-
 
 async def leave_destination_chat(client: Any, chat_ref: Any) -> bool:
     """Safely leaves a chat/channel and deletes the dialog on a Telethon client."""

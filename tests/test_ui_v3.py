@@ -74,7 +74,7 @@ class TestUiV3(unittest.TestCase):
              "active": 0, "channel_id": -1002},
         ]
         labels = [b.text for r in dest_ui._sources_buttons(suppliers) for b in r]
-        self.assertEqual(labels, ["Manage Sources", "Add Source", "Home"])
+        self.assertEqual(labels, ["⚙️ Manage Sources", "➕ Add Source", "🏠 Home"])
         manage = [b.text for r in dest_ui._sources_manage_buttons(suppliers) for b in r]
         self.assertIn("@old (paused)", manage)
         with patch.object(ab.db, "get_today_stats",
@@ -88,9 +88,9 @@ class TestUiV3(unittest.TestCase):
     def test_destinations_nav_only_and_manage(self):
         dests = [{"id": 1, "chat_id": "@chan", "title": "Main", "active": 1}]
         labels = [b.text for r in dest_ui._destinations_buttons(dests) for b in r]
-        self.assertEqual(labels, ["Manage Destinations", "Add Destination", "Home"])
+        self.assertEqual(labels, ["⚙️ Manage Destinations", "➕ Add Destination", "📊 Destination Health", "🏠 Home"])
         manage = [b.text for r in dest_ui._destinations_manage_buttons(dests) for b in r]
-        self.assertIn("Main", manage)
+        self.assertIn("🟢 Main", manage)
 
     def test_status_no_ai_providers_health_kept(self):
         stats = {
@@ -119,10 +119,10 @@ class TestUiV3(unittest.TestCase):
         self.assertIn("<table bordered striped>", html)
         self.assertIn("<td>42</td>", html)
         labels = [b.text for r in kb for b in r]
-        self.assertEqual(labels[0], "Pending (3)")
-        for label in labels:
-            self.assertTrue(label.isascii() or "⏸" in label or "💤" in label
-                            or "▶" in label or "☀" in label, label)
+        self.assertEqual(labels[0], "🟡 Pending (3)")
+        self.assertIn("🟢 Published", labels)
+        self.assertIn("🔴 Skipped", labels)
+        self.assertNotIn("💤 Sleep", labels)
 
     def test_link_cell_escapes_and_plain_without_url(self):
         html = rich.table(["A"], [[rich.link("<x>", "https://t.me/a?b=1&c=2")],

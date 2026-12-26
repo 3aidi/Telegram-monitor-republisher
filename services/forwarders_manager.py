@@ -352,6 +352,8 @@ async def wait_for_qr_login(
         logger.info("2FA password required after QR scan")
         return False, "2FA_REQUIRED", client
     except asyncio.TimeoutError:
+        if not _is_current():
+            return False, "STALE", None  # cancelled while waiting
         logger.info("QR login timed out")
         clear_in_flight_login(admin_user_id, generation=my_generation)
         return False, "EXPIRED", None

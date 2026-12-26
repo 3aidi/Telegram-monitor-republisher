@@ -40,10 +40,8 @@ async def handle(bot, event, data_str):
         return True
 
     if data_str == "menu:status":
-        await ab._message_delete_send(
-            event, ab._status_report_text(), buttons=ab._status_buttons(), parse_mode="html",
-            rich_html=ab._status_rich(),
-        )
+        # Status folded into Home (Today table); old buttons land there.
+        await ab._message_delete_send(event, ab._home_text(), buttons=ab._home_inline_keyboard(), parse_mode="html", rich_html=ab._home_rich())
         return True
 
     if data_str == "menu:help":
@@ -220,11 +218,7 @@ async def handle(bot, event, data_str):
             await ab._message_delete_send(event, ab._home_text(), buttons=ab._home_inline_keyboard(), parse_mode="html", rich_html=ab._home_rich())
             return True
         if home_action == "sleep":
-            asleep = ab.db.is_buyer_asleep()
-            await ab.db.run_async(ab.db.set_buyer_asleep, not asleep)
-            await event.answer(
-                ab.texts.ASLEEP_ANSWER_ON if not asleep else ab.texts.ASLEEP_ANSWER_OFF
-            )
+            # Sleep/Away removed from UI; old buttons land on Home.
             await ab._message_delete_send(event, ab._home_text(), buttons=ab._home_inline_keyboard(), parse_mode="html", rich_html=ab._home_rich())
             return True
         if home_action == "skipped":
@@ -281,19 +275,17 @@ async def handle(bot, event, data_str):
         if edit_cancelled:
             ab._drafts.pop(wiz["listing_id"], None)
         await event.answer(ab.texts.CANCELLED)
-        # Replace the prompt in place so its buttons don't stay live-looking
-        # (delete+send fallback inside the helper if the edit fails).
-        await ab._message_edit_in_place(
-            event, ab.texts.CANCELLED, buttons=ab._home_button_row(), parse_mode="markdown"
+        # Delete the prompt outright (QR photo included — editing a photo
+        # message leaves the image behind), then land on Home.
+        try:
+            await event.delete()
+        except Exception:
+            pass
+        await event.client.send_message(
+            ab.ADMIN_USER_ID,
+            ab._home_text(),
+            buttons=ab._home_inline_keyboard(),
+            parse_mode="html",
         )
-        if edit_cancelled:
-            try:
-                await event.client.send_message(
-                    ab.ADMIN_USER_ID,
-                    ab.texts.EDIT_CANCELLED,
-                    parse_mode="markdown",
-                )
-            except Exception:
-                pass
         return True
     return False

@@ -12,11 +12,11 @@ ACCESS_DENIED = "⛔ Unauthorized access."
 UNAUTHORIZED = "⛔ Unauthorized"
 UNKNOWN_ACTION = "Unknown action"
 CANCELLED = "Cancelled"
-BTN_HOME = "Home"
-BTN_BACK = "Back"
-BTN_CANCEL = "Cancel"
-BTN_NEXT = "Next"
-BTN_PREV = "Prev"
+BTN_HOME = "🏠 Home"
+BTN_BACK = "⬅️ Back"
+BTN_CANCEL = "❌ Cancel"
+BTN_NEXT = "Next ➡️"
+BTN_PREV = "⬅️ Prev"
 NOT_FOUND_LISTING = "Listing not found."
 
 # ═══════════════════════════ HOME & NAVIGATION ═══════════════════════════
@@ -30,7 +30,6 @@ HELP = (
     "• /published · Published posts\n"
     "• /sources · Monitored source channels\n"
     "• /destinations · Forward target groups\n"
-    "• /status · Today\u2019s numbers + destination health\n\n"
     "Settings (⚙️ on Home): Main Channel, Headers.\n"
     "Headers: open Settings → Headers, tap ➕ Add Header to add one.\n\n"
     "⏸ Pause stops AUTOMATIC publishing only. "
@@ -104,8 +103,8 @@ REVIEW_PHOTO_NOTE = "📷 {count} photo(s) attached — check the image before a
 REVIEW_PHOTO_LOAD_FAIL = "⚠️ 📷 Photo could not be loaded — open Source ↗ and check it before approving."
 REVIEW_POS_REMAINING = "{remaining} remaining"
 NO_PENDING = "🟢 Nothing pending."
-NO_PENDING_PAGE = "🟢 No listings pending approval right now."
-QUEUE_FINISHED = "🟢 Review queue finished — No pending listings right now."
+NO_PENDING_PAGE = "🟢 Nothing pending."
+QUEUE_FINISHED = "🟢 Queue finished."
 BTN_EDIT = "✏️ Edit"
 BTN_APPROVE = "Approve"
 BTN_SKIP = "⏭ Skip"
@@ -162,17 +161,17 @@ DUP_BURST = (
 )
 
 # ═══════════════════════════ SKIPPED LIST ═══════════════════════════
-SKIPPED_TITLE = "**Skipped**\nTap a number for manual review:\n"
+SKIPPED_TITLE = "**🔴 Skipped**\nTap a number → manual review:\n"
 SKIPPED_DROPPED_INFO = "\n_({dropped} more recent skip(s) not re-reviewable — no listing linked.)_"
 SKIPPED_NONE_OPEN = "\n_None of the recent skips can be re-opened._"
-SKIPPED_EMPTY = "✅ No skipped messages logged."
+SKIPPED_EMPTY = "🔴 Nothing skipped."
 SKIP_NOT_FOUND = "Skip not found or already processed."
 SKIP_INVALID = "Invalid skip ID."
 
 # ═══════════════════════════ PUBLISHED LIST & POST LOOKUP ═══════════════════════════
-PUBLISHED_TITLE = "**Published**\nTap a number to mark sold:"
-PUBLISHED_EMPTY = "📜 No published posts yet."
-BTN_SEARCH_POST = "Search Post"
+PUBLISHED_TITLE = "**🟢 Published**\nTap a number → Sold:"
+PUBLISHED_EMPTY = "🟢 Nothing published."
+BTN_SEARCH_POST = "🔍 Search Post"
 SEARCH_PROMPT = "🔍 Search post — send number (e.g. `12` or `/post 12`)."
 POST_USAGE = "Usage: `/post 12`"
 POST_NOT_FOUND = "❌ No published post found: `#{text}`."
@@ -199,9 +198,9 @@ SOLD_NOT_PUBLISHED = "⚠️ Post #{post} is not published yet."
 SOLD_USAGE = "Usage: `/sold 12`"
 
 # ═══════════════════════════ SOURCES (SUPPLIERS) ═══════════════════════════
-SOURCES_EMPTY = "No sources configured yet."
+SOURCES_EMPTY = "📡 No sources yet."
 SOURCES_MENU = "Tap a source below to manage it."
-BTN_ADD_SOURCE = "Add Source"
+BTN_ADD_SOURCE = "➕ Add Source"
 SOURCE_DETAIL = "{icon} **{name}**\n{status}ID: `{id}`\n\nSelect action:"
 SOURCE_STATUS = "Status: `{state}`\n"
 SOURCE_UNRESOLVED = "⚠️ **Unresolved — NOT monitored.**\n"
@@ -212,7 +211,7 @@ BTN_PAUSE_ITEM = "Pause"
 BTN_RESUME_ITEM = "Resume"
 BTN_DELETE_PERM = "Delete Permanently"
 BTN_DELETE_YES = "Yes, Delete"
-BTN_CANCEL_X = "Cancel"
+BTN_CANCEL_X = "❌ Cancel"
 SOURCE_NOT_FOUND = "Source not found."
 SOURCE_DELETE_ASK = "🗑 **Delete {name}?**\nMonitoring stops. History preserved."
 SOURCE_DELETED = "🗑 {name} deleted."
@@ -281,7 +280,7 @@ RESEED_FAIL = "Re-seed failed — check logs."
 
 # ═══════════════════════════ DESTINATIONS (CHANNELS/GROUPS) ═══════════════════════════
 DESTS_EMPTY = "No destinations configured.\n\nTap **➕ Add Destination** to forward posts."
-BTN_ADD_DEST = "Add Destination"
+BTN_ADD_DEST = "➕ Add Destination"
 DEST_DETAIL_CARD = "{header}{health}\n\nSelect action:"
 DEST_HEADER = "{icon} **{name}**\nStatus: {state}"
 DEST_STATE_ON = "Active"
@@ -451,5 +450,4 @@ BOT_MENU = [
     ("published", "Published posts"),
     ("sources", "Monitored source channels"),
     ("destinations", "Forward target groups"),
-    ("status", "Today's numbers + health"),
 ]

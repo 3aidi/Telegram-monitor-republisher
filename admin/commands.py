@@ -40,7 +40,8 @@ def register(bot, check_admin):
         if wiz and wiz.get("step") == "edit" and wiz.get("listing_id"):
             ab._drafts.pop(wiz["listing_id"], None)
         await event.reply(
-            ab.texts.CANCELLED, buttons=ab._home_button_row(), parse_mode="markdown"
+            ab.texts.CANCELLED + "\n\n" + ab._home_text(),
+            buttons=ab._home_inline_keyboard(), parse_mode="html",
         )
 
     @bot.on(events.NewMessage(pattern=r"^(?:/suppliers|/sources|📋 Sources)"))
@@ -284,9 +285,10 @@ def register(bot, check_admin):
     async def handle_status(event):
         if not await check_admin(event):
             return
+        # Status screen removed; numbers live on Home.
         await ab._reply_rich_or_text(
-            event, ab._status_rich(), ab._status_report_text(),
-            buttons=ab._status_buttons(), parse_mode="html",
+            event, ab._home_rich(), ab._home_text(),
+            buttons=ab._home_inline_keyboard(), parse_mode="html",
         )
 
     @bot.on(events.NewMessage(pattern=r"^(?:/pending|🟡 Pending|⏳ Pending|/review|⏳ Review)"))
@@ -492,18 +494,15 @@ def register(bot, check_admin):
         text = ab.format_destination_health_report(rows)
         dead = [r for r in rows if r.get("is_dead")]
         health_btns = [
-            [Button.inline("⬅ Back to Status", data="menu:status"),
+            [Button.inline("⬅️ Destinations", data="menu:destinations"),
              Button.inline("🔄 Refresh", data="desthealth:view")],
             [Button.inline(ab.texts.BTN_HOME, data="menu:home")],
         ]
         if not text:
             total_active = len([r for r in rows if r.get("active")])
             await event.reply(
-                f"📊 <b>Destination Health Check</b>\n\n"
-                f"✅ <b>All destinations are healthy!</b>\n"
-                f"• Total configured: {len(rows)}\n"
-                f"• Active: {total_active}\n"
-                f"• Delivering without persistent errors.",
+                f"📊 <b>Destination Health</b>\n"
+                f"🟢 All healthy · {total_active} active · {len(rows)} total",
                 buttons=health_btns,
                 parse_mode="html",
             )
