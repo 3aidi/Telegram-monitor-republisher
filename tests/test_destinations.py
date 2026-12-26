@@ -398,7 +398,7 @@ class TestDestinationsForwarding(unittest.TestCase):
         # Open+Pause share row 1; Sync, Delete (red) and Back follow.
         self.assertEqual(rows[0][1].text, "Pause")
         self.assertEqual([r[0].text for r in rows[1:]],
-                         ["🚀 Sync Accounts", "Delete Permanently", "Back"])
+                         ["🚀 Sync Accounts", "Delete Permanently", "⬅️ Back"])
         self.assertTrue(rows[2][0].style.bg_danger)
 
         # Private destination: no link row, plain numeric ID, same callbacks.
@@ -455,8 +455,8 @@ class TestDestinationsForwarding(unittest.TestCase):
             for i in range(1, 101)
         ]
         text = format_destination_health_report(rows)
-        self.assertIn("Not delivering at all (100)", text)
-        self.assertIn("85 more failing destination(s)", text)
+        self.assertIn("🔴 100 dead", text)
+        self.assertIn("85 more dead", text)
         self.assertLess(len(text), 4000, "Must be under Telegram 4096 character limit")
 
     def test_destination_health_dm_is_throttled_to_once_a_day(self):
@@ -930,7 +930,7 @@ class TestDestinationsForwarding(unittest.TestCase):
         self.assertEqual(labels[1], "🟢 Published")
         self.assertEqual(labels[2], "🏠 Home")
         inline = [b.text for row in admin_mod._home_inline_keyboard() for b in row]
-        self.assertIn("Destinations", inline)
+        self.assertIn("📤 Destinations", inline)
 
     def test_destinations_button_text_routes_to_menu(self):
         """Logical routing check mirroring Telethon's own matching: the

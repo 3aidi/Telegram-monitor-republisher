@@ -81,7 +81,7 @@ def _sources_buttons(suppliers: List[dict], page: int = 0) -> List[List[object]]
     buttons = []
     buttons.extend(_nav_row("sup", page, page_count))
     if suppliers:
-        buttons.append([Button.inline("Manage Sources", data="supmanage", style="primary")])
+        buttons.append([Button.inline("⚙️ Manage Sources", data="supmanage", style="primary")])
     buttons.append([Button.inline(ab.texts.BTN_ADD_SOURCE, data="supadd")])
     buttons.extend(_home_button_row())
     return buttons
@@ -211,13 +211,12 @@ def _destinations_menu_text(destinations: List[dict], page: int = 0) -> str:
     footer = _page_footer(page, page_count)
     active_count = sum(1 for d in destinations if d.get("active"))
     msg = (
-        f"**Destinations**\n"
-        f"• Configured: **{len(destinations)}** ({active_count} active)\n"
-        f"• Main Channel: {_main_channel_display(destinations)}\n"
+        f"**📤 Destinations**\n"
+        f"🟢 **{active_count}** active · {len(destinations)} total\n"
     )
     if footer:
         msg += f"• {footer}\n"
-    msg += "\nTap Manage Destinations to change settings:\n"
+    msg += "\n"
     return msg
 
 
@@ -230,8 +229,9 @@ def _destinations_buttons(destinations: List[dict], page: int = 0) -> List[List[
     buttons = []
     buttons.extend(_nav_row("dest", page, page_count))
     if destinations:
-        buttons.append([Button.inline("Manage Destinations", data="destmanage", style="primary")])
+        buttons.append([Button.inline("⚙️ Manage Destinations", data="destmanage", style="primary")])
     buttons.append([Button.inline(ab.texts.BTN_ADD_DEST, data="destadd")])
+    buttons.append([Button.inline("📊 Destination Health", data="desthealth:view")])
     buttons.extend(_home_button_row())
     return buttons
 
@@ -243,7 +243,7 @@ def _destinations_manage_buttons(destinations: List[dict], page: int = 0) -> Lis
     )
     buttons = []
     for d in destinations[start:end]:
-        label = f"{_destination_label(d)}{_destination_health_note(d)}"
+        label = f"{_destination_icon(d)} {_destination_label(d)}{_destination_health_note(d)}"
         buttons.append([Button.inline(label, data=f"dest:{d['id']}")])
     buttons.extend(_nav_row("destmanage", page, page_count))
     buttons.append([
@@ -423,14 +423,10 @@ async def _forwarders_menu_payload() -> Tuple[str, List[List[object]]]:
     accounts = await ab.db.run_async(ab.db.list_forward_accounts)
     active_count = sum(1 for a in accounts if a.get("active"))
 
-    header = (
-        f"👥 <b>Forwarders</b> · {active_count} active\n"
-        "Cascading failover: 1st forwards, 2nd takes over if restricted.\n\n"
-    )
+    header = f"👥 <b>Forwarders</b> · 🟢 {active_count} active\n\n"
     if not accounts:
         body = (
-            "<blockquote><i>No dedicated forwarder accounts added yet.\n"
-            "The main listener account is used as fallback.</i></blockquote>"
+            "<blockquote><i>No forwarders yet.</i></blockquote>"
         )
     else:
         connected = _connected_session_names()
@@ -444,7 +440,7 @@ async def _forwarders_menu_payload() -> Tuple[str, List[List[object]]]:
 
     buttons: List[List[object]] = [
         [
-            Button.inline("Add Forwarder", data="fwdadd:start", style="primary"),
+            Button.inline("➕ Add Forwarder", data="fwdadd:start", style="primary"),
             Button.inline("🚀 Auto-Join Groups", data="fwdjoin:confirm"),
         ]
     ]
@@ -1086,8 +1082,6 @@ def _home_text() -> str:
     """Home greeting + status line + KPI quote panel (HTML; parse_mode='html')."""
     paused = ab.db.is_paused()
     status = "🟡 Bot is paused" if paused else "🟢 Bot is running"
-    if ab.db.is_buyer_asleep():
-        status += " · 💤 Away"
     text = f"👋 <b>Hi Mahmoud</b>\n{status}"
     try:
         stats = ab.db.get_today_stats()
@@ -1109,8 +1103,6 @@ def _home_rich() -> str:
 
     paused = ab.db.is_paused()
     status = "🟡 Bot is paused" if paused else "🟢 Bot is running"
-    if ab.db.is_buyer_asleep():
-        status += " · Away"
     blocks = [paragraph(status)]
     try:
         stats = ab.db.get_today_stats()
@@ -1128,39 +1120,31 @@ def _home_rich() -> str:
 
 
 def _home_inline_keyboard() -> List[List[object]]:
-    """Inline Home navigation, emoji-free. Pending full-width on top,
-    blue while the queue is non-empty; pairs by job; Settings last."""
+    """Inline Home navigation: Pending blue on top, Published green,
+    Skipped red, emoji on plain buttons."""
     pause_label = ab.texts.BTN_RESUME if ab.db.is_paused() else ab.texts.BTN_PAUSE
-    sleep_label = ab.texts.BTN_AWAKE if ab.db.is_buyer_asleep() else ab.texts.BTN_ASLEEP
     try:
         pend = ab.db.count_pending_listings()
     except Exception:
         pend = 0
-    pending_label = f"Pending ({pend})" if pend else "Pending"
+    pending_label = f"🟡 Pending ({pend})" if pend else "🟡 Pending"
     return [
-        [Button.inline(pending_label, data="home:pending",
-                       style="primary" if pend else None)],
-        [Button.inline("Published", data="home:published"),
-         Button.inline("Skipped", data="home:skipped")],
-        [Button.inline("Sources", data="menu:sources"),
-         Button.inline("Destinations", data="menu:destinations")],
-        [Button.inline("Status", data="menu:status"),
-         Button.inline("Forwarders", data="forwarders:view")],
-        [Button.inline(pause_label, data="home:toggle"),
-         Button.inline(sleep_label, data="home:sleep")],
-        [Button.inline("Settings", data="menu:settings")],
+        [Button.inline(pending_label, data="home:pending", style="primary")],
+        [Button.inline("🟢 Published", data="home:published", style="success"),
+         Button.inline("🔴 Skipped", data="home:skipped", style="danger")],
+        [Button.inline("📡 Sources", data="menu:sources"),
+         Button.inline("📤 Destinations", data="menu:destinations")],
+        [Button.inline("👥 Forwarders", data="forwarders:view"),
+         Button.inline("⚙️ Settings", data="menu:settings")],
+        [Button.inline(pause_label, data="home:toggle")],
     ]
 
 
 def _settings_payload() -> Tuple[str, List[List[object]]]:
-    text = (
-        "**Settings**\n\n"
-        f"• Main Channel: {_main_channel_display()}\n"
-        "• Headers: custom-emoji pool for post headers"
-    )
+    text = "**⚙️ Settings**"
     buttons = [
         [Button.inline(ab.texts.BTN_MAIN_CHANNEL, data="mainchan:view", style="primary")],
-        [Button.inline("Headers", data="menu:headers")],
+        [Button.inline("🏷️ Headers", data="menu:headers")],
         [Button.inline(ab.texts.BTN_HOME, data="menu:home")],
     ]
     return text, buttons
@@ -1168,7 +1152,7 @@ def _settings_payload() -> Tuple[str, List[List[object]]]:
 
 def _status_buttons() -> List[List[object]]:
     return [
-        [Button.inline("Destination Health", data="desthealth:view", style="primary")],
+        [Button.inline("📊 Destination Health", data="desthealth:view", style="primary")],
         [Button.inline(ab.texts.BTN_HOME, data="menu:home")],
     ]
 
@@ -1227,12 +1211,8 @@ def _status_report_text() -> str:
         reason_lines = [ab.texts.STATUS_NONE]
     reason_text = "\n".join(reason_lines)
 
-    curr_dest = ab.get_dest_channel()
-    main_channel_info = f"• Main Channel: {ab._esc_html(curr_dest)}\n" if curr_dest else ""
-
     msg = (
         ab.texts.STATUS_HEADER
-        + main_channel_info
         + ab.texts.STATUS_TOTALS.format(
             active=stats['active_suppliers'],
             processed=stats['total_processed'],
@@ -1291,11 +1271,7 @@ def _destinations_rich(destinations: List[dict], page: int = 0) -> str:
     )
     rows = []
     for d in destinations[start:end]:
-        name = _destination_label(d)
-        if not d.get("active"):
-            name += " (paused)"
-        elif d.get("is_dead"):
-            name += " (dead)"
+        name = f"{_destination_icon(d)} {_destination_label(d)}"
         health = _destination_health_note(d).strip(" —") or "Healthy"
         rows.append([
             link(clip(name, 22), destination_open_url(d.get("chat_id"))),
@@ -1304,10 +1280,7 @@ def _destinations_rich(destinations: List[dict], page: int = 0) -> str:
     active_count = sum(1 for d in destinations if d.get("active"))
     return screen(
         "Destinations",
-        paragraph(
-            f"{len(destinations)} total ({active_count} active) · "
-            f"Main Channel: {ab.get_dest_channel() or '(None)'}"
-        ),
+        paragraph(f"🟢 {active_count} active · {len(destinations)} total"),
         table(["Destination", "Health"], rows)
         if rows else paragraph("No destinations yet."),
         paragraph(_page_footer(page, page_count)),
@@ -1325,10 +1298,10 @@ async def _forwarders_rich() -> str:
     ]
     return screen(
         "👥 Forwarders",
-        paragraph("Cascading failover: 1st forwards, 2nd takes over if restricted."),
+
         table(["#", "Account", "Status"], rows)
         if rows
-        else paragraph("No dedicated forwarder accounts yet. Main account is fallback."),
+        else paragraph("No forwarders yet."),
     )
 
 
@@ -1368,7 +1341,7 @@ def _status_rich() -> str:
     try:
         dest_rows = []
         for d in ab.db.get_destination_health():
-            health = _destination_health_note(d).strip(" —") or "Healthy"
+            health = _destination_health_note(d).strip(" —") or "🟢 Healthy"
             dest_rows.append([clip(_destination_label(d), 18), clip(health, 16)])
         if dest_rows:
             blocks.append(details(

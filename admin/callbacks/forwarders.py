@@ -28,10 +28,9 @@ async def handle(bot, event, data_str):
         return True
 
     if data_str == "fwdadd:start":
-        text = ("👥 **Add Forwarder**\n\nLink another Telegram account to the forwarding pool. "
-                "QR is safest: scan it from that account's Telegram app. Phone login asks for a code (and 2FA if set); codes are deleted from chat after use.")
+        text = "➕ **Add Forwarder**\n\n📷 QR: scan from that account.\n📱 Phone: code login."
         buttons = [
-            [Button.inline("QR Code", data="fwdadd:qr", style="primary"), Button.inline("📱 Phone", data="fwdadd:phone")],
+            [Button.inline("📷 QR Code", data="fwdadd:qr", style="primary"), Button.inline("📱 Phone", data="fwdadd:phone")],
             [Button.inline(ab.texts.BTN_CANCEL_X, data="wiz:cancel")],
         ]
         await ab._message_delete_send(
@@ -75,7 +74,7 @@ async def handle(bot, event, data_str):
         qr_msg = await event.client.send_file(
             ab.ADMIN_USER_ID,
             buf,
-            caption="Scan in Telegram:\nSettings > Devices > Link Desktop",
+            caption="📷 Scan: Settings > Devices > Link Desktop",
             buttons=[[Button.inline(ab.texts.BTN_CANCEL_X, data="wiz:cancel")]],
         )
 
@@ -85,8 +84,8 @@ async def handle(bot, event, data_str):
             ok_qr, status_qr, cl_qr = await fwd_mgr.wait_for_qr_login(
                 ab.ADMIN_USER_ID, timeout=120.0, generation=generation
             )
-            if status_qr == "STALE":
-                return  # superseded by a newer login; touch nothing
+            if status_qr in ("STALE", "NO_LOGIN"):
+                return  # cancelled/superseded; touch nothing, no expired msg
             try:
                 await qr_msg.delete()
             except Exception:

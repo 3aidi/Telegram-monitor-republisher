@@ -60,7 +60,8 @@ def _skipped_digest(
     no linked listing can't be reopened, so they drop to a count."""
     reopenable = [k for k in skips if k.get("listing_id")]
     grid = _number_grid([
-        Button.inline(f"#{k['skip_id']}", data=f"reskip:{k['skip_id']}")
+        Button.inline(f"#{k['skip_id']}", data=f"reskip:{k['skip_id']}",
+                      style="primary")
         for k in reopenable
     ])
     text = ab.texts.SKIPPED_TITLE
@@ -646,8 +647,8 @@ def _published_rich(rows: List[dict], page: int = 0, total: Optional[int] = None
     return screen(
         "Published",
         table(["#", "Buyer", "Platform", "Age"], body)
-        if body else paragraph("Nothing published yet."),
-        paragraph("Tap a number below to mark sold."),
+        if body else paragraph("Nothing published."),
+        paragraph("Tap a number → Sold."),
         paragraph(footer),
     )
 
@@ -680,7 +681,7 @@ def _skipped_rich(skips: List[dict], page: int = 0, total: Optional[int] = None)
         "Skipped",
         table(["#", "Platform", "Age"], body)
         if body else paragraph("Nothing skipped."),
-        paragraph("Tap a number below for manual review."),
+        paragraph("Tap a number → manual review."),
         paragraph(footer),
     )
 

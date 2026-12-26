@@ -249,7 +249,8 @@ def register(bot, check_admin):
         if state and state.get("picker") and text == CANCEL_LABEL:
             ab._wizard_state.pop(ab.ADMIN_USER_ID, None)
             await event.reply(
-                ab.texts.CANCELLED, buttons=ab._home_keyboard(), parse_mode="markdown"
+                ab.texts.CANCELLED + "\n\n" + ab._home_text(),
+                buttons=ab._home_inline_keyboard(), parse_mode="html",
             )
             return
         if text == "/cancel":

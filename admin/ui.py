@@ -183,12 +183,12 @@ def _headers_buttons(
                 style="success" if enabled else "danger",
             )
         ],
-        [Button.inline("Add Header", data="headeradd", style="primary")],
+        [Button.inline("➕ Add Header", data="headeradd", style="primary")],
     ]
     if undo_header_id:
         buttons.append([Button.inline("Undo delete", data=f"undoheader:{undo_header_id}")])
     if headers:
-        buttons.append([Button.inline("Delete Header", data="headerremove")])
+        buttons.append([Button.inline("🗑 Delete Header", data="headerremove")])
     buttons.append([
         Button.inline(ab.texts.BTN_BACK, data="menu:settings"),
         Button.inline(ab.texts.BTN_HOME, data="menu:home"),

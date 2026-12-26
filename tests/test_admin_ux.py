@@ -46,8 +46,11 @@ class TestAdminUxReorg(unittest.TestCase):
             self.assertIn("Hi Mahmoud", text)
             self.assertNotIn("Core commands", text)
             datas = [b.data.decode() for row in ev.replies[-1]["buttons"] for b in row]
-            for data in ("home:pending", "menu:settings", "home:sleep",
-                         "forwarders:view", "menu:status"):
+            for data in ("home:pending", "menu:settings", "forwarders:view"):
+                self.assertIn(data, datas)
+            for data in ("home:sleep", "menu:status"):
+                self.assertNotIn(data, datas)
+            for data in ():
                 self.assertIn(data, datas)
             ev = await _dispatch_message(self.bot, "/help", sender_id=ADMIN)
             self.assertIn("Core commands", ev.replies[-1]["text"])
@@ -58,14 +61,12 @@ class TestAdminUxReorg(unittest.TestCase):
         db.insert_listing(self.sid, 1, None, None, "pending_approval",
                           "r", "c", db_path=UX_DB)
         labels = [b.text for row in self.ab._home_inline_keyboard() for b in row]
-        self.assertIn("Pending (1)", labels)
+        self.assertIn("🟡 Pending (1)", labels)
 
         async def _run():
             was = db.is_buyer_asleep()
             await _dispatch_callback(self.bot, "home:sleep", ADMIN)
-            self.assertEqual(db.is_buyer_asleep(), not was)
-            await _dispatch_callback(self.bot, "home:sleep", ADMIN)
-            self.assertEqual(db.is_buyer_asleep(), was)
+            self.assertEqual(db.is_buyer_asleep(), was)  # sleep removed
 
         asyncio.run(_run())
 
@@ -284,8 +285,8 @@ class TestUiRedesign(unittest.TestCase):
         labels = [b.text for row in kb for b in row]
         self.assertIn("⏸ Pause", labels)
         self.assertNotIn("🟡 Pause", labels)
-        self.assertIn("Published", labels)
-        self.assertIn("Skipped", labels)
+        self.assertIn("🟢 Published", labels)
+        self.assertIn("🔴 Skipped", labels)
 
     def test_listing_actions_grouped_and_colored(self):
         listing = {"id": 5, "status": "pending_approval",
