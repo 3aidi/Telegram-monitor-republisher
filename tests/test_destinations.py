@@ -201,6 +201,25 @@ class TestDestinationsForwarding(unittest.TestCase):
         self.assertLessEqual(parsed, before + timedelta(seconds=320))
         self.assertIsNotNone(dest)
 
+    def test_terminal_error_is_dead_on_first_failure_waiting_is_yellow(self):
+        invalid = db.add_destination("-5409819508", "Old Group", db_path=self.db_path)
+        banned = db.add_destination("@banned1", "Banned", db_path=self.db_path)
+        waiting = db.add_destination("@waiting1", "Waiting", db_path=self.db_path)
+        self._attempt(invalid, "failed", "An invalid Peer was used")
+        self._attempt(banned, "failed", "You can't write in this chat")
+        self._attempt(waiting, "pending", "could not be verified")
+        rows = {r["id"]: r for r in db.get_destination_health(db_path=self.db_path)}
+        self.assertTrue(rows[invalid]["is_dead"])
+        self.assertTrue(rows[banned]["is_dead"])
+        self.assertFalse(rows[waiting]["is_dead"])
+        self.assertTrue(rows[waiting]["is_waiting"])
+        from core.runtime import format_destination_health_report
+        text = format_destination_health_report(list(rows.values()))
+        self.assertIn("🟢 0 OK · 🔴 2 dead · 🟡 1 waiting", text)
+        self.assertIn("1. Old Group", text)
+        self.assertIn("• Waiting", text)
+        self.assertNotIn("invalid Peer", text)
+
     def test_destination_health_report_names_failed_destinations(self):
         """The admin DM must name the dead groups and their @usernames."""
         import main as main_mod
@@ -240,8 +259,8 @@ class TestDestinationsForwarding(unittest.TestCase):
         ]
         from core.runtime import format_destination_health_report
         text = format_destination_health_report(rows)
-        self.assertIn("@bannedgroup", text)
-        self.assertIn("banned", text)
+        self.assertIn("Banned Group", text)
+        self.assertIn("🔴 1 dead", text)
         self.assertNotIn("Fine", text)
         # An all-healthy board must not DM the admin at all.
         self.assertEqual(format_destination_health_report(rows[1:]), "")
@@ -268,7 +287,7 @@ class TestDestinationsForwarding(unittest.TestCase):
         ]
         text = format_destination_health_report(rows)
         self.assertIn("-1003885053436", text)
-        self.assertIn("private", text)
+        self.assertIn("🔴 1 dead", text)
 
     def test_destination_icon_and_label_show_health(self):
         """The Destinations list must make an undelivering group visible."""
@@ -427,8 +446,9 @@ class TestDestinationsForwarding(unittest.TestCase):
         }
         from core.runtime import format_destination_health_report
         private = dict(dead, id=2, chat_id="-1003885053436", failures=3, attempts=9)
+        private["title"] = "chat -1003885053436"
         text = format_destination_health_report([dead, private])
-        self.assertIn('<a href="https://t.me/bannedgroup">@bannedgroup</a>', text)
+        self.assertIn("1. B", text)
         self.assertIn("id -1003885053436", text)
         self.assertNotIn("<code>", text, "identifiers must not be code spans")
 
@@ -456,7 +476,7 @@ class TestDestinationsForwarding(unittest.TestCase):
         ]
         text = format_destination_health_report(rows)
         self.assertIn("🔴 100 dead", text)
-        self.assertIn("85 more dead", text)
+        self.assertIn("…+85 more", text)
         self.assertLess(len(text), 4000, "Must be under Telegram 4096 character limit")
 
     def test_destination_health_dm_is_throttled_to_once_a_day(self):
@@ -505,7 +525,7 @@ class TestDestinationsForwarding(unittest.TestCase):
             ):
                 asyncio.run(main_mod._report_destination_health(bot))
                 self.assertEqual(len(bot.sent), 1, "first unhealthy check reports at once")
-                self.assertIn("@banned", bot.sent[0])
+                self.assertIn("Banned", bot.sent[0])
 
                 # The hourly health loop keeps running; it must not re-DM.
                 for _ in range(3):

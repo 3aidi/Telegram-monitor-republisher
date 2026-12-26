@@ -612,7 +612,7 @@ class TestJoinedDestinationGroupMultiAccount(unittest.TestCase):
             "failures": 5, "attempts": 5, "fail_pct": 100.0,
             "last_error": "Error <script>alert(1)</script>",
         }])
-        self.assertIn("&lt;script&gt;", health_html)
+        self.assertNotIn("<script>", health_html)  # errors no longer rendered
 
         # S6: XML delimiter breakout neutralized in AI prompt
         captured_prompts = []

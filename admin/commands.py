@@ -510,7 +510,15 @@ def register(bot, check_admin):
 
         buttons = []
         if dead:
-            buttons.append([Button.inline(f"Delete All Dead ({len(dead)})", data="destdel:all_dead", style="danger")])
+            buttons.append([Button.inline(f"🗑 Delete all red ({len(dead)})", data="destdel:all_dead", style="danger")])
+            row = []
+            for i, r in enumerate(dead[:15], 1):
+                row.append(Button.inline(f"🗑 {i}", data=f"destdel:{r['id']}", style="danger"))
+                if len(row) == 5:
+                    buttons.append(row); row = []
+            if row:
+                buttons.append(row)
+            buttons.append([Button.inline("Keep", data="menu:destinations")])
         buttons.extend(health_btns)
         await event.reply(text, buttons=buttons, parse_mode="html")
 
