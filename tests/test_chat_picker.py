@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from telethon import events
 from telethon.tl.types import (
-    MessageActionRequestedPeer,
+    MessageActionRequestedPeerSentMe,
     MessageService,
     PeerUser,
     RequestedPeerChannel,
@@ -55,7 +55,7 @@ class TestChatPicker(unittest.TestCase):
         self.assertIsNone(kb.rows[0].buttons[0].type.peer_type.bot_admin_rights)
 
     def test_parse_shared_channel_and_group(self):
-        action = MessageActionRequestedPeer(
+        action = MessageActionRequestedPeerSentMe(
             button_id=21,
             peers=[RequestedPeerChannel(channel_id=123, title="Shop", username="shop")],
         )
@@ -63,7 +63,7 @@ class TestChatPicker(unittest.TestCase):
         self.assertEqual(shared["purpose"], "destination")
         self.assertEqual(shared["title"], "Shop")
         self.assertTrue(shared["is_channel"])
-        action2 = MessageActionRequestedPeer(
+        action2 = MessageActionRequestedPeerSentMe(
             button_id=12, peers=[RequestedPeerChat(chat_id=55, title="Grp")]
         )
         self.assertEqual(parse_shared_peer(action2)["purpose"], "source")
@@ -110,7 +110,7 @@ class TestChatPicker(unittest.TestCase):
             id=7,
             peer_id=PeerUser(sender),
             date=datetime.now(timezone.utc),
-            action=MessageActionRequestedPeer(
+            action=MessageActionRequestedPeerSentMe(
                 button_id=button_id,
                 peers=peers
                 or [RequestedPeerChannel(channel_id=123, title="PROOF PAYMENT")],

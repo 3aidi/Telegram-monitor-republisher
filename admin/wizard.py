@@ -5,6 +5,7 @@ import logging
 from telethon import Button, events
 from telethon.tl.types import (
     MessageActionRequestedPeer,
+    MessageActionRequestedPeerSentMe,
     MessageService,
     PeerUser,
     UpdateNewChannelMessage,
@@ -45,8 +46,11 @@ def register(bot, check_admin):
     async def handle_chat_picker_pick(update):
         """Native chat-picker selection (Add Source/Destination/Main).
 
-        Telegram delivers the pick as a MessageService carrying
-        MessageActionRequestedPeer. Telethon's NewMessage builder drops
+        Telegram delivers the pick to the BOT as a MessageService carrying
+        MessageActionRequestedPeerSentMe (the plain MessageActionRequestedPeer
+        variant is what the *user's* client sees in their own chat; checking
+        only that class made every live pick fall through silently — PR #54).
+        Telethon's NewMessage builder drops
         MessageService updates outright ("We don't care about
         MessageService's here") and ChatAction does not cover this
         action either, so this must listen to the raw update — the old
@@ -56,8 +60,15 @@ def register(bot, check_admin):
         if not isinstance(message, MessageService):
             return
         action = getattr(message, "action", None)
-        if not isinstance(action, MessageActionRequestedPeer):
+        if not isinstance(
+            action, (MessageActionRequestedPeerSentMe, MessageActionRequestedPeer)
+        ):
             return
+        logger.info(
+            "Chat-picker pick received: action=%s button_id=%s sender=%s out=%s",
+            type(action).__name__, getattr(action, "button_id", None),
+            _shared_peer_sender_id(message), getattr(message, "out", None),
+        )
         if getattr(message, "out", False):
             return
         if _shared_peer_sender_id(message) != ab.ADMIN_USER_ID:
