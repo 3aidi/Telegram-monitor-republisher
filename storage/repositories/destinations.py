@@ -624,6 +624,19 @@ def list_destinations(
 # bad post does not condemn a healthy destination.
 DESTINATION_HEALTH_WINDOW = 50
 
+_TERMINAL_DESTINATION_ERRORS = (
+    "invalid peer", "peer id invalid", "chat not found", "not found",
+    "username not occupied", "no user has", "can't write", "cannot write",
+    "chat write forbidden", "write forbidden", "banned from sending",
+    "user banned", "kicked", "not a participant", "left the chat",
+    "private and you lack permission", "channel specified is private",
+    "you lack permission to access", "forbidden",
+)
+
+def _is_terminal_destination_error(error) -> bool:
+    text = str(error or "").lower()
+    return any(marker in text for marker in _TERMINAL_DESTINATION_ERRORS)
+
 def get_destination_health(
     window: int = DESTINATION_HEALTH_WINDOW,
     db_path: Optional[str] = None,
@@ -736,10 +749,31 @@ def get_destination_health(
             dest["last_error"] = last_error
             dest["is_throttled"] = is_throttled
 
-            # A destination is only "dead" once it has a real sample and has
-            # stopped succeeding entirely. One failure is never enough.
-            dest["is_dead"] = total >= 5 and successes == 0
-            dest["is_flapping"] = total >= 5 and successes > 0 and consecutive >= 3
+            # Terminal errors are dead immediately, even on the first post
+            # after auto-discovery: retrying will never fix an invalid peer,
+            # a write ban, or a chat we were kicked from. Ordinary failures
+            # still need a real sample before condemning a destination.
+            latest_concluded = next(
+                (a for a in attempts if a["status"] in ("forwarded", "failed")),
+                None,
+            )
+            terminal = bool(
+                latest_concluded
+                and latest_concluded["status"] == "failed"
+                and _is_terminal_destination_error(latest_concluded["error"])
+            )
+            dest["is_dead"] = terminal or (total >= 5 and successes == 0)
+            dest["is_flapping"] = (
+                not dest["is_dead"]
+                and total >= 5 and successes > 0 and consecutive >= 3
+            )
+            # Pending/unverified is yellow, never part of Delete-all-red.
+            dest["is_waiting"] = not dest["is_dead"] and deferred > 0
+            dest["health_status"] = (
+                "dead" if dest["is_dead"]
+                else "waiting" if dest["is_waiting"] or dest["is_flapping"]
+                else "ok"
+            )
         return destinations
 
 def get_destination_by_id(

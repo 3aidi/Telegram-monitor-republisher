@@ -248,13 +248,10 @@ async def handle(bot, event, data_str):
             await event.answer("No dead destinations found.", alert=True)
             return True
         count = len(dead)
-        text = (
-            f"🗑 <b>Delete {count} Dead Destination(s)?</b>\n\n"
-            f"This will permanently delete all {count} channels/groups that are not delivering (100% fail rate, banned or private).\n\n"
-            f"The forwarding account will also automatically leave these groups so they stop being re-synced."
-        )
+        names = "\n".join(f"🔴 {ab._destination_label(r)}" for r in dead[:15])
+        text = f"🗑 <b>Delete {count} red?</b>\n\n{names}"
         buttons = [
-            [Button.inline(f"Yes, Delete All Dead ({count})", data="destdel:confirm_dead", style="danger")],
+            [Button.inline(f"🗑 Delete all ({count})", data="destdel:confirm_dead", style="danger")],
             [Button.inline(ab.texts.BTN_CANCEL_X, data="desthealth:view")],
         ]
         await ab._message_delete_send(event, text, buttons=buttons, parse_mode="html")
@@ -315,7 +312,15 @@ async def handle(bot, event, data_str):
             return True
         buttons = []
         if dead:
-            buttons.append([Button.inline(f"Delete All Dead ({len(dead)})", data="destdel:all_dead", style="danger")])
+            buttons.append([Button.inline(f"🗑 Delete all red ({len(dead)})", data="destdel:all_dead", style="danger")])
+            row = []
+            for i, r in enumerate(dead[:15], 1):
+                row.append(Button.inline(f"🗑 {i}", data=f"destdel:{r['id']}", style="danger"))
+                if len(row) == 5:
+                    buttons.append(row); row = []
+            if row:
+                buttons.append(row)
+            buttons.append([Button.inline("Keep", data="menu:destinations")])
         buttons.extend(health_btns)
         await ab._message_delete_send(event, text, buttons=buttons, parse_mode="html")
         return True

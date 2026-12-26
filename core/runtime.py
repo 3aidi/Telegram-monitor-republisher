@@ -48,50 +48,45 @@ def destination_health_handle(chat_ref: Any) -> str:
     return f"id {html.escape(ref)}"
 
 
-def format_destination_health_report(rows: list) -> str:
-    """Clear, short health report: summary line, then one line per problem.
+def _health_name(row: dict) -> str:
+    title = str(row.get("title") or "").strip()
+    chat_id = str(row.get("chat_id") or "").strip()
+    if title and not title.lower().startswith("chat -"):
+        return html.escape(title[:48], quote=False)
+    return destination_health_handle(chat_id)
 
-    Healthy destinations are counted, not listed. Returns '' when every
-    destination is healthy (callers render the all-healthy screen).
+
+def format_destination_health_report(rows: list) -> str:
+    """Chic, minimal: counts, red names, yellow names. Nothing else.
+
+    Returns '' when all healthy. Red = totally dead (delete candidates);
+    yellow = pending/unverified/flaky (never in Delete-all).
     """
     dead = [r for r in rows if r.get("is_dead")]
-    flapping = [r for r in rows if r.get("is_flapping") and not r.get("is_dead")]
-    throttled = [r for r in rows if r.get("is_throttled")
-                 and not r.get("is_dead") and not r.get("is_flapping")]
-    if not dead and not flapping and not throttled:
+    waiting = [r for r in rows if not r.get("is_dead") and (
+        r.get("is_waiting") or r.get("is_flapping") or r.get("is_throttled")
+        or (r.get("deferred") or 0) > 0)]
+    if not dead and not waiting:
         return ""
-    healthy = len(rows) - len(dead) - len(flapping) - len(throttled)
+    ok = len(rows) - len(dead) - len(waiting)
     lines = [
         "📊 <b>Destination Health</b>",
-        f"🟢 {healthy} OK · 🔴 {len(dead)} dead · "
-        f"🟡 {len(flapping)} flaky · ⏳ {len(throttled)} waiting",
+        f"🟢 {ok} OK · 🔴 {len(dead)} dead · 🟡 {len(waiting)} waiting",
     ]
-    for r in sorted(dead, key=lambda x: -x.get("failures", 0))[:15]:
-        err = html.escape(
-            (r.get("last_error") or "unknown").split(" (caused by")[0][:60],
-            quote=False,
-        )
-        lines.append(
-            f"🔴 {destination_health_handle(r['chat_id'])} — "
-            f"{r.get('failures', 0)}/{r.get('attempts', 0)} failed · {err}"
-        )
-    if len(dead) > 15:
-        lines.append(f"…and {len(dead) - 15} more dead.")
-    for r in sorted(flapping, key=lambda x: -x.get("consecutive_failures", 0))[:15]:
-        lines.append(
-            f"🟡 {destination_health_handle(r['chat_id'])} — "
-            f"{r.get('fail_pct', 0):.0f}% failed"
-        )
-    if len(flapping) > 15:
-        lines.append(f"…and {len(flapping) - 15} more flaky.")
-    for r in sorted(throttled, key=lambda x: -x.get("deferred", 0))[:15]:
-        lines.append(
-            f"⏳ {destination_health_handle(r['chat_id'])} — "
-            f"{r.get('deferred', 0)} queued (rate limit)"
-        )
     if dead:
-        lines.append("Tip: delete dead ones below.")
+        lines.append("")
+        lines.append("🔴 <b>Delete</b>")
+        lines += [f"{i}. {_health_name(r)}" for i, r in enumerate(dead[:15], 1)]
+        if len(dead) > 15:
+            lines.append(f"…+{len(dead) - 15} more")
+    if waiting:
+        lines.append("")
+        lines.append("🟡 <b>Waiting</b>")
+        lines += [f"• {_health_name(r)}" for r in waiting[:10]]
+        if len(waiting) > 10:
+            lines.append(f"…+{len(waiting) - 10} more")
     return "\n".join(lines)
+
 
 async def leave_destination_chat(client: Any, chat_ref: Any) -> bool:
     """Safely leaves a chat/channel and deletes the dialog on a Telethon client."""
