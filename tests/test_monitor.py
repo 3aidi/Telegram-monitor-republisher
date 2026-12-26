@@ -2085,7 +2085,7 @@ class TestMonitorSystem(unittest.TestCase):
             for i in range(1, 21)
         ]
         b0 = admin_bot._destinations_buttons(dests, 0)
-        self.assertEqual(len(b0), 5, "Next + Manage + Add + Health + Home")
+        self.assertEqual(len(b0), 6, "Next + Manage + Add + Health + Discover + Home")
         self.assertEqual([x.text for x in b0[0]], ["Next ➡️"])
         self.assertEqual([x.data.decode() for x in b0[0]], ["dest:page:1"])
         self.assertEqual(b0[1][0].text, "⚙️ Manage Destinations")
@@ -2105,9 +2105,9 @@ class TestMonitorSystem(unittest.TestCase):
         self.assertEqual([x.data.decode() for x in b3[0]], ["dest:page:2"])
 
         small = admin_bot._destinations_buttons(dests[:5], 0)
-        self.assertEqual(len(small), 4, "Manage + Add + Health + Home")
+        self.assertEqual(len(small), 5, "Manage + Add + Health + Discover + Home")
         self.assertEqual(small[1][0].data.decode(), "destadd")
-        self.assertEqual(small[3][0].data.decode(), "menu:home")
+        self.assertEqual(small[4][0].data.decode(), "menu:home")
 
     def test_skipped_digest_pagination(self):
         """skipped digest gets skip:page:N nav + footer when total is given."""

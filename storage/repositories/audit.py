@@ -355,6 +355,15 @@ def get_all_settings(prefix: Optional[str] = None, db_path: Optional[str] = None
             rows = conn.execute("SELECT key, value FROM app_settings").fetchall()
     return {r["key"]: r["value"] for r in rows}
 
+def auto_discover_enabled(db_path: Optional[str] = None) -> bool:
+    """Auto-discover destinations from forwarder joins (default ON)."""
+    return get_setting("auto_discover_destinations", "1", db_path=db_path) != "0"
+
+
+def set_auto_discover_enabled(enabled: bool, db_path: Optional[str] = None) -> None:
+    set_setting("auto_discover_destinations", "1" if enabled else "0", db_path=db_path)
+
+
 def is_paused(db_path: Optional[str] = None) -> bool:
     """True when AUTOMATIC publishing is paused via the admin 'All Stop' switch.
 
