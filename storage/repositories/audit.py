@@ -1,6 +1,7 @@
 """Audit logs, skip logs, settings, and AI caching repository."""
 
 import os
+import re
 import sqlite3
 from core.config import get_int_env
 from datetime import datetime, timezone, timedelta
@@ -27,6 +28,21 @@ def record_blocklist_hit(
 # ---------------------------------------------------------------------------
 # Audit log
 # ---------------------------------------------------------------------------
+_INVITE_LINK_RE = re.compile(
+    r"(?:https?://)?(?:t\.me|telegram\.me)/(?:\+|joinchat/)[A-Za-z0-9_-]+",
+    re.IGNORECASE,
+)
+
+
+def redact_invite_links(text: Any) -> str:
+    """Invite links are join credentials: never persist them in audit detail.
+
+    Applied centrally in record_audit so no call site can leak a full
+    ``t.me/+hash`` into the audit log by interpolating user input (F29).
+    """
+    return _INVITE_LINK_RE.sub("t.me/+<redacted>", str(text or ""))
+
+
 def record_audit(
     action: str,
     listing_id: Optional[int] = None,
@@ -40,7 +56,7 @@ def record_audit(
         conn.execute(
             "INSERT INTO audit_log (action, listing_id, actor_id, detail, created_at) "
             "VALUES (?, ?, ?, ?, ?)",
-            (action, listing_id, actor_id, str(detail or "")[:1000], now_iso),
+            (action, listing_id, actor_id, redact_invite_links(detail)[:1000], now_iso),
         )
 
 def get_audit_logs(
@@ -400,6 +416,16 @@ def set_dest_channel(channel: str, db_path: Optional[str] = None) -> str:
         if part and not part.startswith("+"):
             clean = f"@{part.lstrip('@')}"
 
+    # F18: the main channel cannot also be a destination (every post would
+    # forward back into its own channel as a duplicate).
+    from .destinations import find_destination
+
+    existing = find_destination(clean, db_path=db_path)
+    if existing is not None:
+        raise ValueError(
+            "that chat is already a destination — delete it from "
+            "Destinations before making it the main channel"
+        )
     set_setting("dest_channel", clean, db_path=db_path)
     return clean
 

@@ -10,14 +10,37 @@ admin-triggered publish is throttled against a worker publish (CONC-1/CONC-3).
 import asyncio
 import logging
 import time
-from typing import Optional
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
+from typing import Optional, Tuple
 
 from telethon.errors import FloodWaitError
-from core.config import get_float_env
+from core.config import get_float_env, get_int_env
 
 PUBLISH_INTERVAL = get_float_env("PUBLISH_INTERVAL", 0.5)
 
 logger = logging.getLogger("publish_guard")
+
+
+class PublishUnknownError(Exception):
+    """A publish may have landed but could not be verified (F5).
+
+    Distinct from a proven failure: the listing must stay in its
+    'publishing' claim for stale-claim recovery to resolve by verification.
+    Never resend, never mark failed, never release for republishing.
+    """
+
+class PublishFloodWaitError(Exception):
+    """Publish hit a FloodWait longer than the inline sleep budget.
+
+    Nothing was sent. Callers must DEFER the listing (publish_retry_at)
+    without consuming its retry/attempt budget and without blocking the
+    queue behind it for the whole wait (F29) — never mark it failed.
+    """
+
+    def __init__(self, seconds: float):
+        self.seconds = max(1.0, float(seconds or 1))
+        super().__init__(f"publish floodwait {int(self.seconds)}s")
 
 _publish_lock = asyncio.Lock()
 _last_publish_ts = 0.0
@@ -79,33 +102,117 @@ async def run_with_floodwait_retry(
             total_slept += wait
 
 
-async def confirm_message_on_destination(
-    client, peer, expected_text: str, limit: int = 20
-) -> Optional[int]:
-    """Confirm whether a message with the exact expected text exists on ``peer``.
+# F26: verification scan window. 20 messages was too small for a busy
+# channel (a landed post scrolled out of view and was resent); scan deeper,
+# bounded by the claim timestamp so old identical-looking posts never match.
+CONFIRM_SCAN_LIMIT = get_int_env("PUBLISH_CONFIRM_SCAN_LIMIT", 100)
+CLAIM_HEARTBEAT_SECONDS = get_float_env("PUBLISH_CLAIM_HEARTBEAT_SECONDS", 30)
 
-    The destination channel is bot-managed (only this bot posts there), so an
-    exact full-text match is definitive proof that a previous publish attempt,
-    even one Telethon reported as a timeout/error, actually landed. Returns the
-    found message id, or None.
 
-    A read failure (unresolved peer, flood, network) also returns None
-    ('cannot verify'). Callers MUST treat that as "ambiguous" and decide
-    deliberately — release-and-requeue, mark failed, or fall through to stale
-    recovery — never as a license to blindly resend.
+@asynccontextmanager
+async def publish_claim_heartbeat(listing_id, interval: Optional[float] = None):
+    """Keep a 'publishing' claim alive while its owner works (F6).
+
+    FloodWait sleeps inside a publish can exceed the stale-claim grace;
+    without a heartbeat, recovery would release the claim and a second
+    worker would publish a duplicate while the original is still sleeping.
+    """
+    if not listing_id:
+        yield
+        return
+    period = CLAIM_HEARTBEAT_SECONDS if interval is None else interval
+    if not period or period <= 0:
+        yield
+        return
+
+    async def _beat():
+        import storage.db as db
+
+        while True:
+            await asyncio.sleep(period)
+            try:
+                await db.run_async(db.touch_publish_claim, listing_id)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception(
+                    "Publish claim heartbeat failed for listing #%s", listing_id
+                )
+
+    task = asyncio.create_task(_beat())
+    try:
+        yield
+    finally:
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
+
+def _as_aware(value) -> Optional[datetime]:
+    if value is None:
+        return None
+    if isinstance(value, str):
+        try:
+            value = datetime.fromisoformat(value)
+        except ValueError:
+            return None
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    return None
+
+
+async def confirm_message_on_destination_checked(
+    client,
+    peer,
+    expected_text: str,
+    limit: Optional[int] = None,
+    since=None,
+) -> Tuple[Optional[int], bool]:
+    """``(message_id_or_None, scanned_ok)`` for a possible earlier publish.
+
+    F5: 'could not look' is NOT 'not there'. ``scanned_ok=False`` means the
+    channel could not be read (disconnect, FloodWait, unresolved peer) and
+    the caller must NOT resend or release the claim for republishing — the
+    post may already be live. Only ``(None, True)`` proves absence.
+
+    The scan is time-bounded by ``since`` (the claim timestamp): messages
+    older than the claim (minus clock slack) end the scan, so a busy
+    channel is searched deeply without matching ancient posts.
     """
     want = (expected_text or "").strip()
     if not want:
-        return None
+        return None, False
+    scan_limit = CONFIRM_SCAN_LIMIT if limit is None else limit
+    since_dt = _as_aware(since)
     try:
-        messages = await client.get_messages(peer, limit=limit)
+        messages = await client.get_messages(peer, limit=scan_limit)
     except asyncio.CancelledError:
         raise
     except Exception:
         logger.exception("Could not scan %r for message confirmation", peer)
-        return None
-    for m in messages:
+        return None, False
+    for m in messages or []:
         text = getattr(m, "text", None)
         if text is not None and text.strip() == want:
-            return getattr(m, "id", None)
-    return None
+            return getattr(m, "id", None), True
+        msg_date = _as_aware(getattr(m, "date", None))
+        if since_dt is not None and msg_date is not None:
+            if msg_date < since_dt - timedelta(seconds=120):
+                break
+    return None, True
+
+
+async def confirm_message_on_destination(
+    client, peer, expected_text: str, limit: Optional[int] = None, since=None
+) -> Optional[int]:
+    """Message id of an already-landed publish, else None.
+
+    Compatibility wrapper: it cannot distinguish 'absent' from 'could not
+    look' — new callers must use confirm_message_on_destination_checked.
+    """
+    found, _scanned = await confirm_message_on_destination_checked(
+        client, peer, expected_text, limit=limit, since=since
+    )
+    return found

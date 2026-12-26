@@ -387,15 +387,19 @@ class TestDestinationsForwarding(unittest.TestCase):
         rows = out["buttons"]
         self.assertEqual(rows[0][0].text, "Open Chat")
         self.assertEqual(rows[0][0].url, "https://t.me/otc_market_binance")
-        # Pause/Resume, Delete and Back keep their exact callback data.
+        # Pause/Resume, Sync, Delete and Back keep their exact callback
+        # data. Sync Accounts shows for public destinations too (they join
+        # by @username — hiding it there hid it where it works best).
         cbs = [b.data.decode() for r in rows for b in r
                if getattr(b, "data", None) is not None]
-        self.assertEqual(cbs, ["desttoggle:7", "destdel:7", "menu:destinations"])
-        # Open+Pause share row 1; Delete (red) and Back follow.
+        self.assertEqual(
+            cbs, ["desttoggle:7", "destjoin:7", "destdel:7", "menu:destinations"]
+        )
+        # Open+Pause share row 1; Sync, Delete (red) and Back follow.
         self.assertEqual(rows[0][1].text, "Pause")
         self.assertEqual([r[0].text for r in rows[1:]],
-                         ["Delete Permanently", "Back"])
-        self.assertTrue(rows[1][0].style.bg_danger)
+                         ["🚀 Sync Accounts", "Delete Permanently", "Back"])
+        self.assertTrue(rows[2][0].style.bg_danger)
 
         # Private destination: no link row, plain numeric ID, same callbacks.
         out = asyncio.run(render(dict(base, chat_id="-1001234567890", active=0)))
@@ -407,7 +411,7 @@ class TestDestinationsForwarding(unittest.TestCase):
                          "a private destination must not be given a t.me link")
         cbs = [b.data.decode() for r in out["buttons"] for b in r
                if getattr(b, "data", None) is not None]
-        self.assertEqual(cbs, ["desttoggle:7", "destlink:7", "destdel:7", "menu:destinations"])
+        self.assertEqual(cbs, ["desttoggle:7", "destlink:7", "destjoin:7", "destdel:7", "menu:destinations"])
         self.assertEqual(out["buttons"][0][0].text, "Resume")
 
     def test_destination_health_report_links_usernames_not_numeric_ids(self):
@@ -973,10 +977,16 @@ class TestDestinationsForwarding(unittest.TestCase):
         self.assertIsNone(db.to_peer_reference(None))
 
     def test_reset_unresolved_forwardings(self):
-        """reset_unresolved_forwardings resets rows with resolution errors to pending."""
+        """F3: only FAILED rows for still-published listings + active
+        destinations are revived at startup."""
         db_path = self._fresh_db("reset_fwd.db")
         db.add_destination("-100999", "Group", db_path=db_path)
-        db.queue_forwarding(1, "@chan", 100, db_path=db_path)
+        lid = db.insert_listing(
+            None, 1, None, None, "published", "x", "x",
+            published_message_id=100, published_chat_id="@chan",
+            db_path=db_path,
+        )
+        db.queue_forwarding(lid, "@chan", 100, db_path=db_path)
         pending = db.get_pending_forwardings(db_path=db_path)
         fwd_id = pending[0]["id"]
         db.mark_forward_failed(
@@ -988,6 +998,14 @@ class TestDestinationsForwarding(unittest.TestCase):
         row = self._sql(fwd_id, db_path=db_path)
         self.assertEqual(row["retry_count"], 1)
         self.assertIsNotNone(row["retry_at"])
+        # Still pending (not failed): startup reset must NOT touch it.
+        self.assertEqual(db.reset_unresolved_forwardings(db_path=db_path), 0)
+        db.mark_forward_failed(
+            fwd_id,
+            'Cannot find any entity corresponding to "-100999"',
+            permanent=True,
+            db_path=db_path,
+        )
 
         count = db.reset_unresolved_forwardings(db_path=db_path)
         self.assertEqual(count, 1)

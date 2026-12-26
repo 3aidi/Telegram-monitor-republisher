@@ -86,23 +86,62 @@ async def _recover_stale_publish_claims(client: TelegramClient) -> None:
                 source_text=row.get("raw_text"),
             )
         except Exception:
+            # Cannot rebuild the text => cannot verify => must NOT release
+            # (F5): the post may already be live. Keep the claim; recovery
+            # retries after the next grace window.
             logger.exception(
-                "Could not rebuild deterministic text for stale claim on listing #%s; "
-                "releasing claim.",
+                "Could not rebuild deterministic text for stale claim on "
+                "listing #%s; keeping claim for later verification.",
                 listing_id,
             )
-            await db.run_async(db.release_publish_claim, listing_id, "approved")
+            await db.run_async(db.touch_publish_claim, listing_id)
             continue
 
-        found_id = await publish_guard.confirm_message_on_destination(
-            client, db.to_peer_reference(m.get_dest_channel()), out_text
+        # Verify the channel the claim targeted (pinned at claim time),
+        # not whatever the main channel happens to be now.
+        dest_chan = row.get("published_chat_id") or m.get_dest_channel()
+        found_id, scanned = (
+            await publish_guard.confirm_message_on_destination_checked(
+                client, db.to_peer_reference(dest_chan), out_text,
+                since=row.get("updated_at"),
+            )
         )
+        if not scanned:
+            # F5: 'could not look' is not 'not there'. Keep the claim and
+            # re-verify next grace window instead of republishing a post
+            # that may already be live.
+            await db.run_async(db.touch_publish_claim, listing_id)
+            logger.warning(
+                "Stale publish claim for listing #%s could not be verified "
+                "(channel unreadable); claim kept, NOT released.",
+                listing_id,
+            )
+            continue
+        dest_peer = db.to_peer_reference(m.get_dest_channel())
+        found_id = await publish_guard.confirm_message_on_destination(
+            client, dest_peer, out_text
+        )
+        # F27: overflow/album photo ids were recorded incrementally, so
+        # recovery knows exactly what else is on the channel.
+        extra_photo_ids = [
+            i for i in db.get_published_photo_message_ids(row)
+            if i != found_id
+        ]
+        if found_id is not None and len(extra_photo_ids) != len(
+            db.get_published_photo_message_ids(row)
+        ):
+            # The main id had leaked into the extras: dedupe the record so
+            # forwarding/SOLD never double-count the post itself.
+            await db.run_async(
+                db.set_published_photo_message_ids, listing_id, extra_photo_ids
+            )
         if found_id is not None:
             await db.run_async(
                 db.update_listing_status,
                 listing_id=listing_id,
                 status="published",
                 published_message_id=found_id,
+                published_chat_id=dest_chan,
                 post_number=row.get("post_number"),
             )
             await m.enqueue_destination_forwardings(listing_id, found_id)
@@ -113,6 +152,31 @@ async def _recover_stale_publish_claims(client: TelegramClient) -> None:
                 found_id,
             )
         else:
+            if extra_photo_ids:
+                # The text never landed but its overflow photos did:
+                # delete the orphans BEFORE releasing, or the retry would
+                # publish a second set beside them (F27). If cleanup
+                # fails, keep the claim for the next recovery pass rather
+                # than releasing into a duplicate.
+                try:
+                    await client.delete_messages(dest_peer, extra_photo_ids)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    logger.exception(
+                        "Could not delete orphan overflow photos %s for "
+                        "listing #%s; keeping claim for next recovery.",
+                        extra_photo_ids, listing_id,
+                    )
+                    continue
+                await db.run_async(
+                    db.set_published_photo_message_ids, listing_id, []
+                )
+                logger.warning(
+                    "Deleted %d orphan overflow photo(s) for listing #%s "
+                    "before releasing its publish claim.",
+                    len(extra_photo_ids), listing_id,
+                )
             await db.run_async(db.release_publish_claim, listing_id, "approved")
             logger.warning(
                 "Released stale publish claim for listing #%s (no message on "
@@ -392,7 +456,8 @@ async def _publish_one_approved(
     # for listings captured before AI was available).
     content_text = listing.get("clean_text") or listing.get("raw_text") or ""
     content_lines = [ln.strip() for ln in content_text.split("\n") if ln.strip()]
-    post_number = await db.run_async(db.next_post_number)
+    # Stable across retries (F29): reserved once on the row, never redrawn.
+    post_number = await db.run_async(db.reserve_post_number, listing_id)
 
     # F3: atomic claim BEFORE any external send. Only the single
     # winner proceeds; a second worker, admin double-tap, or
@@ -455,7 +520,18 @@ async def _publish_one_approved(
     # PublishError / unexpected errors propagate to the worker's per-listing
     # isolation handler, which applies bounded retry/backoff and quarantine
     # instead of failing the listing terminally on the first bad tick.
-    published_msg_id = await m.publish_to_destination(client, out_text, entities, listing=listing)
+    try:
+        published_msg_id = await m.publish_to_destination(
+            client, out_text, entities, listing=listing
+        )
+    except publish_guard.PublishUnknownError as exc:
+        # F5: may already be live; the claim stays 'publishing' and stale
+        # recovery resolves it by verification. Never requeue/failed here.
+        logger.warning(
+            "Approved listing #%s publish outcome unverifiable (%s); "
+            "claim kept for recovery.", listing_id, exc,
+        )
+        return
 
     try:
         await db.run_async(
@@ -463,6 +539,7 @@ async def _publish_one_approved(
             listing_id=listing_id,
             status="published",
             published_message_id=published_msg_id,
+            published_chat_id=m.get_dest_channel(),
             post_number=post_number,
         )
         await db.run_async(db.record_audit, "published_approved", listing_id, detail=published_msg_id)
@@ -478,6 +555,7 @@ async def _publish_one_approved(
                 listing_id=listing_id,
                 status="published",
                 published_message_id=published_msg_id,
+                published_chat_id=m.get_dest_channel(),
                 post_number=post_number,
             )
             await m.enqueue_destination_forwardings(listing_id, published_msg_id)
@@ -520,6 +598,18 @@ async def approved_listings_worker(
                     await _publish_one_approved(client, listing, bot_client)
                 except asyncio.CancelledError:
                     raise
+                except m.PublishFloodWaitError as exc:
+                    # FloodWait is throttling, not a failed attempt (F29):
+                    # defer to publish_retry_at, retry budget untouched,
+                    # and the rest of the queue keeps moving.
+                    await db.run_async(
+                        db.defer_publish_floodwait, listing["id"], exc.seconds
+                    )
+                    logger.warning(
+                        "Approved listing #%s deferred %.0fs for publish "
+                        "FloodWait (attempt budget untouched).",
+                        listing["id"], exc.seconds,
+                    )
                 except Exception as exc:
                     # Poison-row isolation: whatever this row did (bad data,
                     # render error, publish failure), it backs off
@@ -646,6 +736,40 @@ async def health_check_worker(
                 logger.exception("Could not read destination health for logging")
             await m._report_destination_health(bot_client)
             await m._alert_stuck_workers(bot_client)
+            # Forwarder account health: an unauthorized/dead session used
+            # to sit in the pool forever, silently eating forwards.
+            try:
+                import admin_bot as _ab
+                import services.forwarders_manager as _fwd_mgr
+
+                _main_id = None
+                if _ab.user_client_ref is not None:
+                    try:
+                        _me = await _ab.user_client_ref.get_me()
+                        _main_id = getattr(_me, "id", None)
+                    except Exception:
+                        _main_id = None
+                _seen: set = set()
+                for _fc in list(m.forward_clients_pool):
+                    _probe = await _fwd_mgr.check_and_record_account_health(
+                        _fc, bot_client=bot_client,
+                        admin_user_id=m.ADMIN_USER_ID, main_user_id=_main_id,
+                        seen_user_ids=_seen,
+                    )
+                    if _probe["user_id"]:
+                        _seen.add(_probe["user_id"])
+                    if _probe["status"] in (
+                        "unauthorized", "dead", "rejected_main", "duplicate",
+                    ):
+                        if _fc in m.forward_clients_pool:
+                            m.forward_clients_pool.remove(_fc)
+                        _ab.remove_forward_client(_fc)
+                        try:
+                            await _fc.disconnect()
+                        except Exception:
+                            pass
+            except Exception:
+                logger.exception("Forwarder account health sweep failed")
         except Exception:
             logger.exception("Error in health check worker")
 
@@ -862,9 +986,14 @@ def attach_forward_client_listeners(
 # Main
 # ---------------------------------------------------------------------------
 async def _prewarm_dialogs_cache(client: TelegramClient, limit: int, label: str) -> None:
-    """Pre-warm dialogs/entities cache in the background without blocking startup."""
+    """Pre-warm dialogs/entities cache in the background without blocking startup.
+
+    Paginated over ALL dialogs: the old fixed limit left accounts in
+    >200 groups without access_hashes for the rest."""
     try:
-        await client.get_dialogs(limit=limit)
+        import services.forwarders_manager as fwd_mgr
+
+        await fwd_mgr.all_dialogs(client)
         logger.debug("Warmed up %s dialogs cache.", label)
     except Exception:
         logger.debug("Could not pre-warm %s dialogs cache.", label)

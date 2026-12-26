@@ -286,6 +286,7 @@ async def send_post_with_photos(
     text: str,
     entities: Optional[list],
     listing: Optional[dict],
+    on_photo_ids=None,
 ) -> Tuple[int, List[int]]:
     """Publish one post, with its photo(s) when the listing has any.
 
@@ -294,25 +295,65 @@ async def send_post_with_photos(
     when the text exceeds the caption limit), extras are the remaining
     album/photo message ids so forwarding and SOLD cleanup can include
     every copy. No photo -> a plain send_message, exactly as before.
+
+    Atomicity (F27): ``on_photo_ids(ids)`` (sync or async) is awaited the
+    MOMENT photo messages land — for caption overflow that is before the
+    text send — so the caller persists the ids incrementally. A crash or
+    FloodWait between the photos and the text therefore never loses track
+    of them, and a retry whose listing already carries stored overflow ids
+    sends only the missing text instead of duplicating the photos.
     """
     refs = listing_photo_refs(listing)
     if not refs:
         sent = await client.send_message(peer, text, formatting_entities=entities)
         return sent.id, []
 
+    async def _record(ids: List[int]) -> None:
+        if ids and on_photo_ids is not None:
+            outcome = on_photo_ids(list(ids))
+            if asyncio.iscoroutine(outcome):
+                await outcome
+
+    # Overflow retry: photos from an earlier attempt are already on the
+    # channel and recorded on the listing — only the text is missing.
+    already_sent: List[int] = []
+    if len(text) > CAPTION_LIMIT and listing:
+        raw_ids = listing.get("published_photo_message_ids")
+        try:
+            parsed = json.loads(raw_ids) if isinstance(raw_ids, str) else raw_ids
+        except (TypeError, ValueError):
+            parsed = None
+        if isinstance(parsed, list):
+            already_sent = [int(i) for i in parsed if str(i).lstrip("-").isdigit()]
+    if already_sent:
+        sent_text = await client.send_message(
+            peer, text, formatting_entities=entities
+        )
+        return sent_text.id, already_sent
+
     async def _attempt(files) -> Tuple[int, List[int]]:
         if len(text) <= CAPTION_LIMIT:
             sent = await _send_files(client, peer, files, text, entities)
             ids = _sent_ids(sent)
+            if not ids:
+                raise RuntimeError("photo send returned no message id")
+            await _record(ids[1:])
             return ids[0], ids[1:]
         # Caption overflow: photo(s) first, then the full text as its own
         # message. Both are forwarded (extras), so destinations still get
-        # the photo and the complete post.
+        # the photo and the complete post. Ids are recorded BEFORE the text
+        # send: that gap is exactly where a crash used to orphan/duplicate.
         sent_photos = await _send_files(client, peer, files, None, None)
+        photo_ids = _sent_ids(sent_photos)
+        if not photo_ids:
+            raise RuntimeError("photo send returned no message id")
+        await _record(photo_ids)
+        if listing is not None:
+            listing["published_photo_message_ids"] = json.dumps(photo_ids)
         sent_text = await client.send_message(
             peer, text, formatting_entities=entities
         )
-        return sent_text.id, _sent_ids(sent_photos)
+        return sent_text.id, photo_ids
 
     try:
         return await _attempt([input_media(r) for r in refs])

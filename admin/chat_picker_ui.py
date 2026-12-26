@@ -28,6 +28,12 @@ _PROMPTS = {
 _STEPS = {"source": "add", "destination": "adddest", "main": "set_main_channel"}
 
 
+# Whether the last picker for a purpose actually requested bot admin
+# rights. The no-rights fallback used to be silent while the success
+# message still claimed "The bot is admin there now".
+_picker_admin_rights: dict = {}
+
+
 async def _send_chat_picker(event, purpose: str) -> bool:
     """Show picker keyboard; False if sending failed (caller falls back)."""
     ab._wizard_state[ab.ADMIN_USER_ID] = {"step": _STEPS[purpose], "picker": purpose}
@@ -38,6 +44,7 @@ async def _send_chat_picker(event, purpose: str) -> bool:
                 buttons=picker_keyboard(purpose, admin_rights=admin_rights),
                 parse_mode="markdown",
             )
+            _picker_admin_rights[purpose] = admin_rights
             return True
         except Exception:
             logger.warning(
@@ -45,6 +52,48 @@ async def _send_chat_picker(event, purpose: str) -> bool:
                 exc_info=True,
             )
     return False
+
+
+def _bot_admin_note(purpose: str) -> str:
+    rights = _picker_admin_rights.pop(purpose, None)
+    if rights:
+        return "The bot was added with admin rights (post/edit/delete)."
+    if rights is False:
+        return (
+            "⚠️ The picker was sent WITHOUT admin rights, so the bot may "
+            "not be admin there. Forwarding is done by the forwarder "
+            "accounts below."
+        )
+    return "Forwarding is done by the forwarder accounts below."
+
+
+async def _main_membership_note(ref) -> str:
+    """Can the publishing (main) account actually post in the new main?"""
+    client = ab.user_client_ref
+    if not client or not getattr(client, "is_connected", lambda: False)():
+        return "⚠️ Main account is offline — membership there is unverified."
+    try:
+        entity = await client.get_entity(ref)
+    except Exception:
+        return (
+            "⚠️ The main (publishing) account could not resolve this chat "
+            "— it may not be a member, so publishing may fail."
+        )
+    get_permissions = getattr(client, "get_permissions", None)
+    if callable(get_permissions):
+        try:
+            perms = await get_permissions(entity, "me")
+            if getattr(perms, "has_left", False):
+                return (
+                    "⚠️ The main (publishing) account is NOT a member of "
+                    "this chat — add it there or publishing will fail."
+                )
+        except Exception:
+            return (
+                "⚠️ Could not verify the main account's membership in "
+                "this chat — publishing may fail."
+            )
+    return "Main (publishing) account can access this chat."
 
 
 async def _handle_shared_peer(event, shared: dict) -> None:
@@ -106,26 +155,56 @@ async def _handle_shared_peer(event, shared: dict) -> None:
         return
 
     if purpose == "destination":
-        refs = {str(marked), f"@{shared['username'].lower()}"} if shared["username"] else {str(marked)}
-        existing = [
-            d for d in ab.db.list_destinations(active_only=False)
-            if str(d.get("chat_id")) in refs
-        ]
-        if existing:
+        if {str(marked), f"@{(shared['username'] or '').lower()}"} & {
+            (ab.get_dest_channel() or "").strip().lower()
+        }:
             await event.reply(
-                f"ℹ️ **Already added:** {title} is already a destination.",
+                "⚠️ That chat is the main channel — it cannot also be a "
+                "destination.",
                 buttons=ab._home_keyboard(), parse_mode="markdown",
             )
             return
         store_ref = f"@{shared['username'].lower()}" if shared["username"] else str(marked)
-        await ab.db.run_async(ab.db.add_destination, store_ref, title, True)
+        existing = await ab.db.run_async(
+            ab.db.find_destination, store_ref, peer_id=marked,
+            username=shared["username"],
+        )
+        try:
+            # Re-picking an existing (possibly paused) destination
+            # reactivates + refreshes its identity (F19), same as manual add.
+            did = await ab.db.run_async(
+                ab.db.add_destination, store_ref, title, True,
+                peer_id=marked, username=shared["username"],
+            )
+        except ValueError as exc:
+            await event.reply(
+                f"⚠️ **Could not add destination:** {exc}",
+                buttons=ab._home_keyboard(), parse_mode="markdown",
+            )
+            return
+        if existing is not None:
+            await event.reply(
+                f"ℹ️ **Already added:** {title} is already a destination "
+                "(now active).",
+                buttons=ab._home_keyboard(), parse_mode="markdown",
+            )
+            return
         await ab.db.run_async(
             ab.db.record_audit, "destination_added", None,
             actor_id=ab.ADMIN_USER_ID, detail=f"picker -> {title} ({marked})",
         )
+        # The bot being admin does not deliver posts — forwarder accounts
+        # do. Join them now and report honestly who can actually deliver.
+        import services.forwarders_manager as fwd_mgr
+
+        outcomes = await fwd_mgr.join_destination_for_all_accounts(
+            {"id": did if isinstance(did, int) else None,
+             "chat_id": store_ref, "title": title, "peer_id": marked},
+            list(ab.forward_clients_ref), user_client=ab.user_client_ref,
+        )
         await event.reply(
-            f"✅ **Destination added:** {title}\nThe bot is admin there now "
-            "(post/edit/delete).",
+            f"✅ **Destination added:** {title}\n{_bot_admin_note(purpose)}"
+            f"\n\n{fwd_mgr.format_join_report(outcomes)}",
             buttons=ab._home_keyboard(), parse_mode="markdown",
         )
         return
@@ -133,10 +212,26 @@ async def _handle_shared_peer(event, shared: dict) -> None:
     # main
     current = ab.get_dest_channel()
     target = f"@{shared['username'].lower()}" if shared["username"] else str(marked)
+    if await ab.db.run_async(
+        ab.db.find_destination, target, peer_id=marked,
+        username=shared["username"],
+    ) is not None:
+        await event.reply(
+            "⚠️ That chat is already a destination — delete it from "
+            "Destinations before making it the main channel.",
+            buttons=ab._home_keyboard(), parse_mode="markdown",
+        )
+        return
     if current in (target, str(marked)):
         await event.reply(
             f"ℹ️ **Already main:** {title} is already the main channel.",
             buttons=ab._home_keyboard(), parse_mode="markdown",
+        )
+        return
+    ok, error, warnings, _entity = await ab._precheck_main_channel(target)
+    if not ok:
+        await event.reply(
+            error, buttons=ab._home_keyboard(), parse_mode="markdown"
         )
         return
     ab.set_dest_channel(target)
@@ -144,8 +239,14 @@ async def _handle_shared_peer(event, shared: dict) -> None:
         ab.db.record_audit, "main_channel_changed", None,
         actor_id=ab.ADMIN_USER_ID, detail=f"{current} -> {target} (picker {title})",
     )
+    note = await _main_membership_note(shared["username"] or marked)
+    reply_text = (
+        f"✅ **Main channel updated:** {title}\n{_bot_admin_note(purpose)}"
+        f"\nThe publishing account can post there (verified).\n{note}"
+    )
+    if warnings:
+        reply_text += "\n\n" + "\n".join(warnings)
     await event.reply(
-        f"✅ **Main channel updated:** {title}\nThe bot is admin there now "
-        "(post/edit/delete).",
+        reply_text,
         buttons=ab._home_keyboard(), parse_mode="markdown",
     )

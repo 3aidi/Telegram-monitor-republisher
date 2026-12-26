@@ -37,6 +37,15 @@ DEFAULT_DB_PATH = os.environ.get("DB_PATH", "monitor.db")
 # v16: listings.manual_override — admin reopened a skip into manual review.
 # v17: listings.photo_refs/grouped_id/published_photo_message_ids (PHOTO-1).
 # v18: listings.publish_retry_at — poison-row backoff for approved publishes.
+# v19: ONE unconditional idempotent migration combining: identity/no-loss
+#      (listings.published_chat_id, destinations.peer_id/username +
+#      duplicate merge, forwardings destination snapshot + defer_count);
+#      forward_accounts identity/health (user_id, status, persisted join
+#      cooldown + daily join counter, duplicate-account merge); and
+#      Sold/Edit copy tracking + invite binding + persisted account
+#      cooldowns (listings.sold_*/pending_copy_edit_*, forwardings
+#      delete_*/edit_*/destination_chat_id_snapshot,
+#      destinations.invite_peer_id/invite_verified, account_cooldowns).
 #      (Renumbered from v17 during the #40/#41 rebase: both branches claimed
 #      v17. Both blocks below are unconditional + idempotent, so a DB that
 #      already carries either flavour of v17 gains the missing columns.)
@@ -44,7 +53,7 @@ DEFAULT_DB_PATH = os.environ.get("DB_PATH", "monitor.db")
 # NOTE: user_version reached 11 in production before SCHEMA_VERSION tracked it, so
 # the marker here is deliberately bumped PAST every version that has ever been
 # written to a real database. Never reuse a number a live DB may already carry.
-SCHEMA_VERSION = 18
+SCHEMA_VERSION = 19
 
 # Columns added in schema v1 to an existing (v0) listings table.
 V1_LISTING_COLUMNS = {
@@ -161,6 +170,7 @@ def init_db(db_path: Optional[str] = None) -> None:
                 raw_text TEXT,
                 clean_text TEXT,
                 published_message_id INTEGER,
+                published_chat_id TEXT,
                 post_number INTEGER,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
@@ -178,6 +188,12 @@ def init_db(db_path: Optional[str] = None) -> None:
                 grouped_id INTEGER,
                 published_photo_message_ids TEXT,
                 publish_retry_at TEXT,
+                sold_claimed_at TEXT,
+                sold_reply_status TEXT,
+                sold_reply_message_id INTEGER,
+                sold_reply_error TEXT,
+                pending_copy_edit_text TEXT,
+                pending_copy_edit_entities TEXT,
                 FOREIGN KEY(supplier_id) REFERENCES suppliers(id)
             );
             """
@@ -260,9 +276,13 @@ def init_db(db_path: Optional[str] = None) -> None:
             CREATE TABLE IF NOT EXISTS destinations (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 chat_id TEXT NOT NULL UNIQUE,
+                peer_id INTEGER,
+                username TEXT,
                 title TEXT,
                 active INTEGER NOT NULL DEFAULT 1,
                 invite_link TEXT,
+                invite_peer_id TEXT,
+                invite_verified INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
@@ -289,6 +309,18 @@ def init_db(db_path: Optional[str] = None) -> None:
                 forwarded_at TEXT,
                 destination_message_id INTEGER,
                 forwarded_by TEXT,
+                destination_chat_id TEXT,
+                destination_peer_id INTEGER,
+                defer_count INTEGER NOT NULL DEFAULT 0,
+                destination_chat_id_snapshot TEXT,
+                delete_status TEXT,
+                delete_error TEXT,
+                delete_attempts INTEGER NOT NULL DEFAULT 0,
+                delete_updated_at TEXT,
+                edit_status TEXT,
+                edit_error TEXT,
+                edit_attempts INTEGER NOT NULL DEFAULT 0,
+                edit_updated_at TEXT,
                 UNIQUE(published_chat_id, published_message_id, destination_id)
             );
             """
@@ -313,6 +345,13 @@ def init_db(db_path: Optional[str] = None) -> None:
                 username TEXT,
                 display_name TEXT,
                 active INTEGER NOT NULL DEFAULT 1,
+                user_id INTEGER,
+                status TEXT NOT NULL DEFAULT 'unknown',
+                status_reason TEXT,
+                cooldown_until TEXT,
+                join_day TEXT,
+                joins_today INTEGER NOT NULL DEFAULT 0,
+                last_checked_at TEXT,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
@@ -320,6 +359,20 @@ def init_db(db_path: Optional[str] = None) -> None:
         )
         cursor.execute(
             "CREATE INDEX IF NOT EXISTS idx_forward_accounts_active ON forward_accounts(active);"
+        )
+
+        # 11. Persisted per-account cooldowns (PEER_FLOOD / long FloodWait).
+        #     In-memory breakers alone re-probed a restricted account on every
+        #     restart; the deadline now survives the process (F29).
+        cursor.execute(
+            """
+            CREATE TABLE IF NOT EXISTS account_cooldowns (
+                identity TEXT PRIMARY KEY,
+                cooldown_until TEXT NOT NULL,
+                reason TEXT,
+                updated_at TEXT NOT NULL
+            );
+            """
         )
 
         # Safe indexes on columns present in both v0 and v1 schemas
@@ -355,6 +408,283 @@ def init_db(db_path: Optional[str] = None) -> None:
         )
 
         _migrate(conn)
+
+def _v19_peer_and_username(chat_id, peer_id=None, username=None):
+    """(marked peer_id, bare lowercase username) for a stored destination ref."""
+    uname = None
+    if username:
+        cand = str(username).strip().lstrip("@").lower()
+        if cand and all(c.isalnum() or c == "_" for c in cand):
+            uname = cand
+    peer = None
+    if peer_id is not None:
+        try:
+            peer = normalize_channel_id(int(peer_id))
+        except (TypeError, ValueError):
+            peer = None
+    ref = str(chat_id or "").strip()
+    if ref.startswith("@"):
+        if uname is None:
+            cand = ref[1:].lower()
+            if cand and all(c.isalnum() or c == "_" for c in cand):
+                uname = cand
+    elif is_numeric_identifier(ref) and peer is None:
+        peer = normalize_channel_id(int(ref))
+    return peer, uname
+
+
+def _migrate_v19_identity(conn: sqlite3.Connection) -> None:
+    """v19 identity/no-loss migration (F1/F2/F11/F18/F19). Idempotent.
+
+    - listings.published_chat_id: which channel each post actually went to,
+      backfilled from the forwardings rows (they always stored it), then from
+      the configured main channel for posts that never fanned out.
+    - destinations.peer_id/username: the canonical identity. The same group
+      added once as '-100...' and once as '@name' used to be two active rows
+      receiving every post twice; rows sharing a peer_id or a username are
+      merged here (forwardings repointed, a forwarded copy always wins over
+      an unsent twin) and partial UNIQUE indexes keep them merged.
+    - forwardings.destination_chat_id/destination_peer_id: a snapshot of the
+      destination identity, so deleting a destination no longer orphans its
+      forwarded copies from SOLD cleanup.
+    - A destination that IS the main channel is deactivated: forwarding a
+      post back into its own channel is a duplicate, never a destination.
+    """
+    cursor = conn.cursor()
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    def _cols(table):
+        return {r["name"] for r in cursor.execute(f"PRAGMA table_info({table})")}
+
+    if "published_chat_id" not in _cols("listings"):
+        cursor.execute("ALTER TABLE listings ADD COLUMN published_chat_id TEXT")
+    dest_cols = _cols("destinations")
+    if "peer_id" not in dest_cols:
+        cursor.execute("ALTER TABLE destinations ADD COLUMN peer_id INTEGER")
+    if "username" not in dest_cols:
+        cursor.execute("ALTER TABLE destinations ADD COLUMN username TEXT")
+    fwd_cols = _cols("forwardings")
+    if "destination_chat_id" not in fwd_cols:
+        cursor.execute("ALTER TABLE forwardings ADD COLUMN destination_chat_id TEXT")
+    if "destination_peer_id" not in fwd_cols:
+        cursor.execute(
+            "ALTER TABLE forwardings ADD COLUMN destination_peer_id INTEGER"
+        )
+    if "defer_count" not in fwd_cols:
+        cursor.execute(
+            "ALTER TABLE forwardings ADD COLUMN defer_count INTEGER NOT NULL DEFAULT 0"
+        )
+
+    # Backfill canonical identity from the legacy chat_id text.
+    for row in cursor.execute(
+        "SELECT id, chat_id, peer_id, username FROM destinations"
+    ).fetchall():
+        peer, uname = _v19_peer_and_username(
+            row["chat_id"], row["peer_id"], row["username"]
+        )
+        if peer != row["peer_id"] or uname != row["username"]:
+            cursor.execute(
+                "UPDATE destinations SET peer_id = ?, username = ? WHERE id = ?",
+                (peer, uname, row["id"]),
+            )
+
+    # Merge duplicate destinations (union-find over shared peer_id/username).
+    rows = [
+        dict(r)
+        for r in cursor.execute("SELECT * FROM destinations ORDER BY id ASC")
+    ]
+    parent = {r["id"]: r["id"] for r in rows}
+
+    def _find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def _union(a, b):
+        ra, rb = _find(a), _find(b)
+        if ra != rb:
+            parent[max(ra, rb)] = min(ra, rb)
+
+    seen = {}
+    for r in rows:
+        for key in (
+            ("peer", r["peer_id"]) if r["peer_id"] is not None else None,
+            ("user", r["username"]) if r["username"] else None,
+        ):
+            if key is None:
+                continue
+            if key in seen:
+                _union(seen[key], r["id"])
+            else:
+                seen[key] = r["id"]
+
+    groups = {}
+    for r in rows:
+        groups.setdefault(_find(r["id"]), []).append(r)
+
+    _status_rank = {
+        "forwarded": 5,
+        "forwarding": 4,
+        "pending": 3,
+        "failed": 2,
+        "cancelled": 1,
+    }
+    for group in groups.values():
+        if len(group) < 2:
+            continue
+        # Survivor: known peer first, then active, then oldest.
+        group.sort(
+            key=lambda r: (r["peer_id"] is None, not r["active"], r["id"])
+        )
+        keep, dups = group[0], group[1:]
+        peer_id = next((r["peer_id"] for r in group if r["peer_id"]), None)
+        username = next((r["username"] for r in group if r["username"]), None)
+        title = max((r["title"] or "" for r in group), key=len) or keep["title"]
+        invite = next((r["invite_link"] for r in group if r["invite_link"]), None)
+        active = 1 if any(r["active"] for r in group) else 0
+        created = min(r["created_at"] for r in group)
+        for dup in dups:
+            for fwd in cursor.execute(
+                "SELECT * FROM forwardings WHERE destination_id = ?",
+                (dup["id"],),
+            ).fetchall():
+                twin = cursor.execute(
+                    "SELECT * FROM forwardings WHERE destination_id = ? "
+                    "AND published_chat_id = ? AND published_message_id = ?",
+                    (keep["id"], fwd["published_chat_id"],
+                     fwd["published_message_id"]),
+                ).fetchone()
+                if twin is None:
+                    cursor.execute(
+                        "UPDATE forwardings SET destination_id = ? WHERE id = ?",
+                        (keep["id"], fwd["id"]),
+                    )
+                else:
+                    # Same post queued twice for one group: keep ONE row,
+                    # preferring the state that proves delivery.
+                    if _status_rank.get(fwd["status"], 0) > _status_rank.get(
+                        twin["status"], 0
+                    ):
+                        cursor.execute(
+                            """
+                            UPDATE forwardings
+                            SET status = ?, error = ?, retry_count = ?,
+                                retry_at = ?, destination_message_id = ?,
+                                forwarded_at = ?, forwarded_by = ?,
+                                defer_count = MAX(defer_count, ?),
+                                updated_at = ?
+                            WHERE id = ?
+                            """,
+                            (
+                                fwd["status"], fwd["error"], fwd["retry_count"],
+                                fwd["retry_at"], fwd["destination_message_id"],
+                                fwd["forwarded_at"], fwd["forwarded_by"],
+                                fwd["defer_count"] or 0, now_iso, twin["id"],
+                            ),
+                        )
+                    cursor.execute(
+                        "DELETE FROM forwardings WHERE id = ?", (fwd["id"],)
+                    )
+            cursor.execute("DELETE FROM destinations WHERE id = ?", (dup["id"],))
+        # Display ref: prefer the public @username (tappable link); identity
+        # and delivery ride on peer_id, so this is cosmetic only.
+        chat_id = f"@{username}" if username else (
+            str(peer_id) if peer_id is not None else keep["chat_id"]
+        )
+        cursor.execute(
+            """
+            UPDATE destinations
+            SET chat_id = ?, peer_id = ?, username = ?, title = ?, active = ?,
+                invite_link = ?, created_at = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (chat_id, peer_id, username, title, active, invite, created,
+             now_iso, keep["id"]),
+        )
+        logging.getLogger("db").warning(
+            "Merged %d duplicate destination row(s) into #%s (%s)",
+            len(dups), keep["id"], chat_id,
+        )
+
+    cursor.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_destinations_peer_id "
+        "ON destinations(peer_id) WHERE peer_id IS NOT NULL"
+    )
+    cursor.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_destinations_username "
+        "ON destinations(username) WHERE username IS NOT NULL"
+    )
+
+    # Snapshot destination identity onto forwarding rows (SOLD cleanup after
+    # the destination row is deleted reads the snapshot, not a JOIN).
+    cursor.execute(
+        """
+        UPDATE forwardings
+        SET destination_chat_id = COALESCE(
+                destination_chat_id,
+                (SELECT CASE WHEN d.peer_id IS NOT NULL
+                             THEN CAST(d.peer_id AS TEXT) ELSE d.chat_id END
+                 FROM destinations d WHERE d.id = forwardings.destination_id)),
+            destination_peer_id = COALESCE(
+                destination_peer_id,
+                (SELECT d.peer_id FROM destinations d
+                 WHERE d.id = forwardings.destination_id))
+        WHERE destination_chat_id IS NULL OR destination_peer_id IS NULL
+        """
+    )
+
+    # Backfill listings.published_chat_id from forwardings (authoritative),
+    # then from the configured main channel for posts with no fan-out rows.
+    # A pre-v1 listings table may not even have published_message_id yet;
+    # the v1 block adds the columns it knows, and there is nothing to
+    # backfill for rows that never recorded a published post.
+    _listing_cols = _cols("listings")
+    _can_backfill = "published_message_id" in _listing_cols
+    if _can_backfill:
+        cursor.execute(
+            """
+            UPDATE listings
+            SET published_chat_id = (
+                SELECT f.published_chat_id FROM forwardings f
+                WHERE f.listing_id = listings.id
+                  AND f.published_message_id = listings.published_message_id
+                ORDER BY f.id ASC LIMIT 1)
+            WHERE published_chat_id IS NULL AND published_message_id IS NOT NULL
+            """
+        )
+    main_ref = ""
+    row = cursor.execute(
+        "SELECT value FROM app_settings WHERE key = 'dest_channel'"
+    ).fetchone()
+    if row and (row["value"] or "").strip():
+        main_ref = row["value"].strip()
+    if not main_ref:
+        main_ref = (os.environ.get("DEST_CHANNEL", "") or "").strip()
+    if main_ref:
+        if _can_backfill:
+            cursor.execute(
+                """
+                UPDATE listings SET published_chat_id = ?
+                WHERE published_chat_id IS NULL
+                  AND published_message_id IS NOT NULL
+                  AND status IN ('published', 'sold')
+                """,
+                (main_ref,),
+            )
+        # The main channel must never also be an active destination.
+        main_peer, main_user = _v19_peer_and_username(main_ref)
+        cursor.execute(
+            """
+            UPDATE destinations SET active = 0, updated_at = ?
+            WHERE active = 1 AND (
+                chat_id = ?
+                OR (? IS NOT NULL AND peer_id = ?)
+                OR (? IS NOT NULL AND username = ?))
+            """,
+            (now_iso, main_ref, main_peer, main_peer, main_user, main_user),
+        )
+
 
 def _migrate(conn: sqlite3.Connection) -> None:
     """Migrate older schemas to the current version."""
@@ -687,6 +1017,13 @@ def _migrate(conn: sqlite3.Connection) -> None:
             username TEXT,
             display_name TEXT,
             active INTEGER NOT NULL DEFAULT 1,
+            user_id INTEGER,
+            status TEXT NOT NULL DEFAULT 'unknown',
+            status_reason TEXT,
+            cooldown_until TEXT,
+            join_day TEXT,
+            joins_today INTEGER NOT NULL DEFAULT 0,
+            last_checked_at TEXT,
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
         );
@@ -764,12 +1101,112 @@ def _migrate(conn: sqlite3.Connection) -> None:
     if version < 18:
         cursor.execute("PRAGMA user_version = 18")
 
+    # v19 (combined): identity/no-loss + forward-account identity/health
+    # + Sold/Edit tracking, invite binding, persisted account cooldowns.
+    # Both halves unconditional + idempotent, run on every startup.
+    # v19 identity/no-loss: unconditional + idempotent (MIGRATION-1 reasoning:
+    # the version marker is not proof of schema state). Merges duplicate
+    # destinations and backfills published_chat_id/snapshots; a no-op once
+    # the schema and identities are canonical.
+    _migrate_v19_identity(conn)
+    # v19 forwarder identity + health. user_id is the real Telegram account
+    # identity (session_name is just a file): the same account added twice
+    # under two sessions must collapse to one row, and the main account must
+    # be recognisable so it can never join the forwarder pool. status /
+    # cooldown_until persist restriction + unauthorized state across restarts
+    # (a PEER_FLOOD trip used to evaporate on restart and the account was
+    # re-probed immediately). join_day/joins_today back the daily join cap
+    # for new accounts. Unconditional + idempotent (MIGRATION-1 reasoning).
+    _v19_acct_info = cursor.execute("PRAGMA table_info(forward_accounts)").fetchall()
+    if _v19_acct_info:
+        _v19_cols = {r["name"] for r in _v19_acct_info}
+        for _col, _decl in (
+            ("user_id", "INTEGER"),
+            ("status", "TEXT NOT NULL DEFAULT 'unknown'"),
+            ("status_reason", "TEXT"),
+            ("cooldown_until", "TEXT"),
+            ("join_day", "TEXT"),
+            ("joins_today", "INTEGER NOT NULL DEFAULT 0"),
+            ("last_checked_at", "TEXT"),
+        ):
+            if _col not in _v19_cols:
+                cursor.execute(f"ALTER TABLE forward_accounts ADD COLUMN {_col} {_decl}")
+        # Merge duplicate rows for the same Telegram account (keep oldest).
+        cursor.execute(
+            """
+            DELETE FROM forward_accounts
+            WHERE user_id IS NOT NULL
+              AND id NOT IN (
+                  SELECT MIN(id) FROM forward_accounts
+                  WHERE user_id IS NOT NULL GROUP BY user_id
+              )
+            """
+        )
+        cursor.execute(
+            "UPDATE forward_accounts SET status = 'paused' "
+            "WHERE active = 0 AND status = 'unknown'"
+        )
+        cursor.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_forward_accounts_user_id "
+            "ON forward_accounts(user_id) WHERE user_id IS NOT NULL"
+        )
+    # v19: Sold/Edit per-copy tracking, persisted account cooldowns, invite
+    # binding. Unconditional + idempotent (MIGRATION-1 reasoning as v12+):
+    # the real schema state decides, never the version marker alone.
+    _v19_tables = {
+        "listings": (
+            ("sold_claimed_at", "TEXT"),
+            ("sold_reply_status", "TEXT"),
+            ("sold_reply_message_id", "INTEGER"),
+            ("sold_reply_error", "TEXT"),
+            ("pending_copy_edit_text", "TEXT"),
+            ("pending_copy_edit_entities", "TEXT"),
+        ),
+        "forwardings": (
+            ("destination_chat_id_snapshot", "TEXT"),
+            ("delete_status", "TEXT"),
+            ("delete_error", "TEXT"),
+            ("delete_attempts", "INTEGER NOT NULL DEFAULT 0"),
+            ("delete_updated_at", "TEXT"),
+            ("edit_status", "TEXT"),
+            ("edit_error", "TEXT"),
+            ("edit_attempts", "INTEGER NOT NULL DEFAULT 0"),
+            ("edit_updated_at", "TEXT"),
+        ),
+        "destinations": (
+            ("invite_peer_id", "TEXT"),
+            ("invite_verified", "INTEGER NOT NULL DEFAULT 0"),
+        ),
+    }
+    for _tbl, _new_cols in _v19_tables.items():
+        _info = cursor.execute(f"PRAGMA table_info({_tbl})").fetchall()
+        if not _info:
+            continue
+        _have = {r["name"] for r in _info}
+        for _col, _decl in _new_cols:
+            if _col not in _have:
+                cursor.execute(f"ALTER TABLE {_tbl} ADD COLUMN {_col} {_decl}")
+    cursor.execute(
+        """
+        CREATE TABLE IF NOT EXISTS account_cooldowns (
+            identity TEXT PRIMARY KEY,
+            cooldown_until TEXT NOT NULL,
+            reason TEXT,
+            updated_at TEXT NOT NULL
+        );
+        """
+    )
+    if version < 19:
+        cursor.execute("PRAGMA user_version = 19")
+
 # Schema objects the running code depends on. Used by verify_schema() so a
 # diverged database is reported loudly at startup instead of failing later
 # inside a worker, where the traceback is easy to miss.
 _REQUIRED_LISTINGS_COLUMNS = (
     "hold_until", "duplicate_of", "header_id", "received_at", "manual_override",
     "photo_refs", "grouped_id", "published_photo_message_ids", "publish_retry_at",
+    "published_chat_id",
+    "sold_claimed_at", "sold_reply_status", "pending_copy_edit_text",
 )
 
 def verify_schema(db_path: str = None) -> list:
@@ -839,6 +1276,54 @@ def normalize_channel_id(value: Any) -> Optional[int]:
         if bare is None:
             return None
         return normalize_channel_id(int(bare))
+
+def normalize_peer_id(value: Any, peer_kind: Optional[str] = None) -> Optional[int]:
+    """Marked peer id without assuming every bare id is a channel (F29).
+
+    Telegram marks channels/supergroups ``-100<id>`` but basic groups plain
+    ``-<id>``. ``peer_kind`` is ``"channel"``/``"supergroup"`` or
+    ``"chat"``/``"basic_group"`` when the caller actually knows (a
+    ``PeerChat`` forward header, a picker ``RequestedPeerChat``, a resolved
+    entity). Already-marked (negative) ids pass through untouched either
+    way. A bare positive id with no kind keeps the historic channel
+    assumption, because that is what a copied channel ``entity.id`` is.
+    """
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, str):
+        raw = value.strip()
+        if not is_numeric_identifier(raw):
+            return None
+        value = int(raw)
+    if isinstance(value, int):
+        if value < 0:
+            return value
+        if peer_kind in ("chat", "basic_group", "group"):
+            return -value
+        return -(TELEGRAM_CHANNEL_MARK + value)
+    # Telethon entity / peer: get_peer_id already marks basic groups plain.
+    try:
+        from telethon import utils
+
+        return int(utils.get_peer_id(value))
+    except Exception:
+        bare = getattr(value, "id", None)
+        if bare is None:
+            return None
+        kind = peer_kind
+        if kind is None and type(value).__name__ == "Chat":
+            kind = "chat"
+        return normalize_peer_id(int(bare), kind)
+
+
+def is_basic_group_id(value: Any) -> bool:
+    """True for a marked basic-group id (-<id>, not -100<channel id>)."""
+    try:
+        marked = int(str(value).strip())
+    except (TypeError, ValueError):
+        return False
+    return -TELEGRAM_CHANNEL_MARK < marked < 0
+
 
 def to_peer_reference(chat_id: Any) -> Any:
     """Convert a stored chat/channel reference to the type expected by Telethon.

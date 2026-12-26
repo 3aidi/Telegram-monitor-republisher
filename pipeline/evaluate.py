@@ -306,7 +306,7 @@ async def _evaluate_listing(
             has_photo=has_photo,
         ):
             content_lines = fb_lines
-            post_number = await db.run_async(db.next_post_number)
+            post_number = await db.run_async(db.reserve_post_number, listing_id)
             claimed = await db.run_async(
                 db.claim_listing_for_publish, listing_id, post_number
             )
@@ -326,6 +326,7 @@ async def _evaluate_listing(
                         listing_id=listing_id,
                         status="published",
                         published_message_id=published_msg_id,
+                        published_chat_id=m.get_dest_channel(),
                         post_number=post_number,
                     )
                     await db.run_async(
@@ -342,6 +343,22 @@ async def _evaluate_listing(
                         published_msg_id,
                     )
                     await m._alert_admin_on_published(bot_client, supplier, listing_id)
+                except m.PublishUnknownError as exc:
+                    # F5: may be live already; claim stays for recovery.
+                    logger.warning(
+                        "Listing #%s deterministic fallback publish "
+                        "unverifiable (%s); claim kept for recovery.",
+                        listing_id, exc,
+                    )
+                except m.PublishFloodWaitError as exc:
+                    await db.run_async(
+                        db.defer_publish_floodwait, listing_id, exc.seconds
+                    )
+                    logger.warning(
+                        "Listing #%s deferred %.0fs for publish FloodWait "
+                        "(fallback; attempt budget untouched).",
+                        listing_id, exc.seconds,
+                    )
                 except m.PublishError as exc:
                     await db.run_async(db.mark_listing_failed, listing_id, str(exc))
                     logger.error(
@@ -517,7 +534,7 @@ async def _evaluate_listing(
     )
 
     if listing_auto_ok:
-        post_number = await db.run_async(db.next_post_number)
+        post_number = await db.run_async(db.reserve_post_number, listing_id)
         claimed = await db.run_async(
             db.claim_listing_for_publish, listing_id, post_number
         )
@@ -547,6 +564,7 @@ async def _evaluate_listing(
                 listing_id=listing_id,
                 status="published",
                 published_message_id=published_msg_id,
+                published_chat_id=m.get_dest_channel(),
                 post_number=post_number,
             )
             await db.run_async(db.record_audit, "published_auto", listing_id, detail=published_msg_id)
@@ -559,6 +577,20 @@ async def _evaluate_listing(
                 post_number,
             )
             await m._alert_admin_on_published(bot_client, supplier, listing_id)
+        except m.PublishUnknownError as exc:
+            logger.warning(
+                "Listing #%s publish unverifiable (%s); claim kept for "
+                "recovery, not marked failed.", listing_id, exc,
+            )
+        except m.PublishFloodWaitError as exc:
+            await db.run_async(
+                db.defer_publish_floodwait, listing_id, exc.seconds
+            )
+            logger.warning(
+                "Listing #%s deferred %.0fs for publish FloodWait "
+                "(auto-publish; attempt budget untouched).",
+                listing_id, exc.seconds,
+            )
         except m.PublishError as exc:
             await db.run_async(db.mark_listing_failed, listing_id, str(exc))
             logger.error(
@@ -749,7 +781,10 @@ async def process_edited_message(
                 source_text=raw_text,
             )
             published_msg_id = existing["published_message_id"]
-            dest_peer = db.to_peer_reference(m.get_dest_channel())
+            # F1: edit the channel the post actually went to.
+            dest_peer = db.to_peer_reference(
+                existing.get("published_chat_id") or m.get_dest_channel()
+            )
             try:
                 await client.edit_message(
                     dest_peer, published_msg_id, updated_text, formatting_entities=entities
@@ -799,6 +834,35 @@ async def process_edited_message(
                 listing_id,
                 detail=f"source {source_msg_id}",
             )
+            # F16: the forwarded copies are independent messages — sync
+            # them too, or mark them stale + notify with a retry button.
+            try:
+                import services.copy_sync as copy_sync
+
+                fresh = db.get_listing_by_id(listing_id) or existing
+                sync = await copy_sync.propagate_edit_to_copies(
+                    fresh,
+                    updated_text,
+                    entities,
+                    [client, *getattr(m, "forward_clients_pool", [])],
+                    identity_of=admin_bot.forwarder_identity,
+                    bot_client=bot_client,
+                    admin_user_id=m.ADMIN_USER_ID,
+                )
+                if sync["total"]:
+                    logger.info(
+                        "Edit sync for listing #%s: %d/%d copies edited, "
+                        "%d stale.",
+                        listing_id, sync["edited"], sync["total"],
+                        sync["stale"],
+                    )
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception(
+                    "Edit propagation to forwarded copies failed for #%s",
+                    listing_id,
+                )
             return
 
         # Otherwise leave published post UNCHANGED, set audit_log edit_rejected_review, and send alert card

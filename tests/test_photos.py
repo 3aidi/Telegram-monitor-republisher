@@ -612,7 +612,7 @@ class TestPhotoReview(unittest.TestCase):
         self.assertTrue(
             {"photo_refs", "grouped_id", "published_photo_message_ids"} <= cols
         )
-        self.assertEqual(version, 18)  # v17 photos + v18 publish_retry_at (#41 rebase)
+        self.assertEqual(version, 19)  # v17 photos + v18 retry + v19 identity + forward-account health + sold/edit tracking
         self.assertEqual(rows, 1, "additive migration keeps existing rows")
         self.assertEqual(db.verify_schema(path), [])
         os.remove(path)

@@ -623,7 +623,9 @@ class TestPhase5Handlers(unittest.TestCase):
         lid = self._add_listing(status="published", supplier_id=supplier_id)
         db.update_listing_status(lid, "published", published_message_id=published_msg_id,
                                  post_number=post_number)
-        db.queue_forwarding(lid, dest_chat, published_msg_id)
+        # Published on the main channel, forwarded TO dest_chat (F18: the
+        # destination itself can never be the published channel).
+        db.queue_forwarding(lid, "@mainchan", published_msg_id)
         rows = db.get_pending_forwardings()
         row = next(r for r in rows if r["published_message_id"] == published_msg_id)
         return lid, row["id"], row, dest_chat
