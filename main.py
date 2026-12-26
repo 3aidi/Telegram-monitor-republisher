@@ -91,6 +91,12 @@ ADMIN_USER_ID = admin_bot.ADMIN_USER_ID
 CONTACT_USERNAME = admin_bot.CONTACT_USERNAME
 PUBLISH_INTERVAL = get_float_env("PUBLISH_INTERVAL", 1.5)
 PUBLISH_MAX_RETRIES = get_int_env("PUBLISH_MAX_RETRIES", 4)
+# Inline FloodWait sleep budget for one publish: short waits sleep in place
+# (without eating a retry); longer waits defer the listing to
+# publish_retry_at so the approved queue is never parked for hours (F29).
+PUBLISH_FLOODWAIT_INLINE_BUDGET_SECONDS = get_float_env(
+    "PUBLISH_FLOODWAIT_INLINE_BUDGET_SECONDS", 120
+)
 # F3: once a listing is claimed ('publishing'), how long before a crashed/stuck
 # claim is considered abandoned. The approved-listings worker then verifies the
 # destination channel and either records the (actually-landed) message or
@@ -166,6 +172,19 @@ FORWARD_PACING_SECONDS = get_float_env("FORWARD_PACING_SECONDS", 1.0)
 # takes over when forwarders are configured but none is healthy.
 FORWARD_PEER_FLOOD_COOLDOWN_SECONDS = get_int_env(
     "FORWARD_PEER_FLOOD_COOLDOWN_SECONDS", 21600
+)
+# F21: queued forwards older than this expire on resume/sweep instead of
+# exploding a stale backlog into a group. 0 disables expiry.
+DESTINATION_PENDING_MAX_AGE_HOURS = get_float_env(
+    "DESTINATION_PENDING_MAX_AGE_HOURS", 12
+)
+# F7/F8: how often the forwarding worker reconciles (missing fan-out rows,
+# stale forwarding claims, sold/expired queue cleanup).
+FORWARD_RECONCILE_INTERVAL_SECONDS = get_float_env(
+    "FORWARD_RECONCILE_INTERVAL_SECONDS", 60
+)
+FORWARD_STALE_CLAIM_GRACE_SECONDS = get_int_env(
+    "FORWARD_STALE_CLAIM_GRACE_SECONDS", 300
 )
 # Poison-row bound for approved publishes: exponential backoff between
 # attempts, then quarantine in the failed queue + admin alert.
@@ -349,6 +368,12 @@ def arm_single_instance_guard() -> None:
 
 class PublishError(Exception):
     """Raised when a listing could not be published after all retries."""
+
+
+# F5: publish landed-or-not could not be verified; claim stays for recovery.
+PublishUnknownError = publish_guard.PublishUnknownError
+# Shared with pipeline.publish / admin approve: defer, never fail (F29).
+PublishFloodWaitError = publish_guard.PublishFloodWaitError
 
 
 # All destination publishes (auto-publish, worker, admin-approve) go through
@@ -548,6 +573,18 @@ async def main() -> None:
             )
     except Exception:
         logger.exception("Could not reset stale forwarding claims at startup")
+    try:
+        # F7: a crash between 'published' and fan-out queueing must not lose
+        # the forwards; reconcile once at startup, then periodically in the
+        # forwarding worker.
+        reconcile_counts = db.reconcile_forwardings(
+            max_age_hours=DESTINATION_PENDING_MAX_AGE_HOURS,
+            stale_claim_grace_seconds=FORWARD_STALE_CLAIM_GRACE_SECONDS,
+        )
+        if any(reconcile_counts.values()):
+            logger.info("Startup forwarding reconciliation: %s", reconcile_counts)
+    except Exception:
+        logger.exception("Startup forwarding reconciliation failed")
     env_seed_notice = db.validate_env_seed_config(SOURCE_CHANNELS_RAW)
     if env_seed_notice:
         logger.warning("%s", env_seed_notice)
@@ -686,48 +723,90 @@ async def main() -> None:
     forward_clients_pool = []
 
     try:
-        db_accounts = await db.run_async(db.list_forward_accounts, True)
+        all_db_accounts = await db.run_async(db.list_forward_accounts)
     except Exception:
-        db_accounts = []
-    active_sessions = [a["session_name"] for a in db_accounts]
+        all_db_accounts = []
+    known_sessions = {a["session_name"] for a in all_db_accounts}
+    active_sessions = [
+        a["session_name"] for a in all_db_accounts if a.get("active")
+    ]
 
     env_sessions = list(FORWARD_SESSION_NAMES)
     if FORWARD_SESSION_NAME and FORWARD_SESSION_NAME not in env_sessions:
         env_sessions.append(FORWARD_SESSION_NAME)
 
     for env_s in env_sessions:
-        if env_s not in active_sessions:
-            active_sessions.append(env_s)
-            try:
-                await db.run_async(db.add_forward_account, env_s, None, None, None, True)
-            except Exception:
-                pass
+        if env_s == SESSION_NAME:
+            logger.warning(
+                "FORWARD_SESSION_NAMES contains the main session %s; "
+                "refusing to add the main account as a forwarder.", env_s,
+            )
+            continue
+        if env_s in known_sessions:
+            # DB state wins: a paused/removed-from-pool account that env
+            # still lists must not silently reactivate on restart. (A
+            # fully removed account has no row, so env re-adds it — the
+            # remove flow warns about exactly that.)
+            continue
+        active_sessions.append(env_s)
+        try:
+            await db.run_async(db.add_forward_account, env_s, None, None, None, True)
+        except Exception:
+            pass
 
     forward_client: Optional[TelegramClient] = None
+    main_user_id = None
+    try:
+        _main_me = await user_client.get_me()
+        main_user_id = getattr(_main_me, "id", None)
+    except Exception:
+        main_user_id = None
+    seen_forwarder_user_ids: set = set()
 
     async def _init_forward_client(s_name: str) -> Optional[TelegramClient]:
         from pipeline.workers import _prewarm_dialogs_cache, attach_forward_client_listeners
+        import services.forwarders_manager as fwd_mgr
         try:
             fc = TelegramClient(s_name, API_ID, API_HASH)
             await fc.connect()
             secure_file_permissions(f"{s_name}.session")
-            if not await fc.is_user_authorized():
-                logger.warning("Forward client session %s is not authorized; skipping.", s_name)
+            # Identity/health gate: unauthorized/dead sessions, duplicates
+            # of an account already in the pool, and the main account
+            # itself are recorded, alerted, and kept OUT of the pool.
+            probe = await fwd_mgr.check_and_record_account_health(
+                fc, s_name, bot_client=bot_client,
+                admin_user_id=ADMIN_USER_ID, main_user_id=main_user_id,
+                seen_user_ids=seen_forwarder_user_ids,
+            )
+            if probe["status"] != "ok":
+                logger.warning(
+                    "Forward client %s is %s (%s); skipping.",
+                    s_name, probe["status"], probe["reason"],
+                )
                 await fc.disconnect()
                 return None
+            if probe["user_id"]:
+                seen_forwarder_user_ids.add(probe["user_id"])
             _spawn_background(_prewarm_dialogs_cache(fc, 200, f"forward-client {s_name}"))
             attach_forward_client_listeners(fc, bot_client)
             logger.info("Forward-dedicated client connected (%s); added to cascading pool.", s_name)
             return fc
         except Exception:
             logger.exception("Could not start forward-dedicated client %s", s_name)
+            try:
+                await db.run_async(
+                    db.set_forward_account_status, s_name, "offline",
+                    reason="startup connect failed",
+                )
+            except Exception:
+                pass
             return None
 
-    if active_sessions:
-        started_fcs = await asyncio.gather(*[_init_forward_client(s) for s in active_sessions])
-        for fc in started_fcs:
-            if fc is not None:
-                forward_clients_pool.append(fc)
+    # Sequential: duplicate detection needs each identity before the next.
+    for s_name in active_sessions:
+        fc = await _init_forward_client(s_name)
+        if fc is not None:
+            forward_clients_pool.append(fc)
 
     if forward_clients_pool:
         forward_client = forward_clients_pool[0]
@@ -737,7 +816,9 @@ async def main() -> None:
 
     # Ensure user client dialogs/pts are synchronized before message ingestion
     try:
-        await user_client.get_dialogs(limit=300)
+        import services.forwarders_manager as _fwd_mgr_dialogs
+
+        await _fwd_mgr_dialogs.all_dialogs(user_client)
         logger.info("Warmed up user client dialogs cache.")
     except Exception as exc:
         logger.warning("Could not pre-warm user client dialogs cache: %s", exc)

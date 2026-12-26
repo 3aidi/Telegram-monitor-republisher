@@ -192,7 +192,7 @@ def format_sold_reply(post: object, platform: Optional[str] = None) -> str:
     return SOLD_REPLY.format(post=post)
 
 
-SOLD_DONE = "🔴 Post #{post} marked as SOLD.\n• Replied in main channel\n• Deleted from {deleted} destination chat(s)."
+SOLD_DONE = "🔴 Post #{post} marked as SOLD.\n• Deleted {deleted} forwarded copies."  # report built in admin/review.py (honest counts)
 SOLD_ALREADY = "⚠️ Post #{post} is already marked as sold."
 SOLD_NOT_FOUND = "❌ Post #{post} not found."
 SOLD_NOT_PUBLISHED = "⚠️ Post #{post} is not published yet."

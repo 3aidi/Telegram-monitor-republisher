@@ -70,7 +70,7 @@ class TestChatPicker(unittest.TestCase):
         self.assertEqual(purpose_for_button(31), "main")
         self.assertIsNone(purpose_for_button(99))
 
-    def test_duplicate_destination_message_no_insert(self):
+    def test_duplicate_destination_message_reactivates(self):
         import admin.chat_picker_ui as ui
 
         event = MagicMock()
@@ -80,11 +80,14 @@ class TestChatPicker(unittest.TestCase):
             "username": "shop", "is_channel": True,
         }
         with patch.object(
-            ab.db, "list_destinations",
-            return_value=[{"chat_id": "@shop", "title": "Shop"}],
+            ab.db, "find_destination",
+            return_value={"id": 1, "chat_id": "@shop", "title": "Shop",
+                          "peer_id": -1000000000123, "username": "shop"},
         ), patch.object(ab.db, "add_destination") as add:
             asyncio.run(ui._handle_shared_peer(event, shared))
-        add.assert_not_called()
+        # F19: re-picking reactivates/refreshes the SAME row (upsert by
+        # canonical identity), it never inserts a duplicate.
+        add.assert_called_once()
         self.assertIn("Already added", event.reply.await_args.args[0])
 
     def test_private_source_inaccessible_message(self):

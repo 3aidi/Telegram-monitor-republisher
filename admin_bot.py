@@ -84,6 +84,12 @@ def set_dest_channel(channel: str, update_db: bool = True) -> str:
     """Update main destination channel in-memory, in db, and in .env."""
     global DEST_CHANNEL
     clean = str(channel).strip()
+    # F18: refuse before mutating any global/env/db state.
+    if clean and db.find_destination(clean) is not None:
+        raise ValueError(
+            "that chat is already a destination — delete it from "
+            "Destinations before making it the main channel"
+        )
     DEST_CHANNEL = clean
     os.environ["DEST_CHANNEL"] = clean
     if update_db:
@@ -431,6 +437,7 @@ _LAZY_REEXPORTS = {
     "_forwarders_remove_picker_payload": ("admin.destinations_ui", "_forwarders_remove_picker_payload"),
     "_run_add_destination_flow": ("admin.destinations_ui", "_run_add_destination_flow"),
     "_run_set_main_channel_flow": ("admin.destinations_ui", "_run_set_main_channel_flow"),
+    "_precheck_main_channel": ("admin.destinations_ui", "_precheck_main_channel"),
     "_home_button_row": ("admin.destinations_ui", "_home_button_row"),
     "_home_text": ("admin.destinations_ui", "_home_text"),
     "_home_rich": ("admin.destinations_ui", "_home_rich"),

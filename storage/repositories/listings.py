@@ -94,6 +94,7 @@ def insert_listing(
     raw_text: str,
     clean_text: str,
     published_message_id: Optional[int] = None,
+    published_chat_id: Optional[str] = None,
     fingerprint: Optional[str] = None,
     hold_until: Optional[str] = None,
     photo_refs: Optional[str] = None,
@@ -119,9 +120,9 @@ def insert_listing(
             INSERT INTO listings (
                 supplier_id, source_message_id, game_name, rank_tier,
                 status, raw_text, clean_text,
-                fingerprint, published_message_id, created_at, updated_at,
-                hold_until, photo_refs, grouped_id
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                fingerprint, published_message_id, published_chat_id,
+                created_at, updated_at, hold_until, photo_refs, grouped_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(supplier_id, source_message_id) DO NOTHING
             """,
             (
@@ -134,6 +135,7 @@ def insert_listing(
                 clean_text,
                 fingerprint,
                 published_message_id,
+                published_chat_id,
                 now_iso,
                 now_iso,
                 hold_until,
@@ -153,26 +155,67 @@ def update_listing_status(
     published_message_id: Optional[int] = None,
     post_number: Optional[int] = None,
     db_path: Optional[str] = None,
+    published_chat_id: Optional[str] = None,
 ) -> None:
-    """Update listing status, and optionally published_message_id and post_number."""
+    """Update listing status, and optionally the published post identity.
+
+    ``published_chat_id`` (F1) pins WHICH channel the post went to, so Sold /
+    Edit / View keep addressing the original channel after the main channel
+    changes. When a caller records a published message without naming the
+    channel, the currently configured main channel is captured — that is
+    the channel it just published to.
+    """
     now_iso = datetime.now(timezone.utc).isoformat()
     with db_session(db_path) as conn:
         # published_at is stamped when transitioning to a published state.
         publish_ts = None
         if status == "published":
             publish_ts = now_iso
+            if published_message_id is not None and not published_chat_id:
+                row = conn.execute(
+                    "SELECT value FROM app_settings WHERE key = 'dest_channel'"
+                ).fetchone()
+                if row and (row["value"] or "").strip():
+                    published_chat_id = row["value"].strip()
+                else:
+                    published_chat_id = (
+                        os.environ.get("DEST_CHANNEL", "") or ""
+                    ).strip() or None
         conn.execute(
             """
             UPDATE listings
             SET status = ?,
                 published_message_id = coalesce(?, published_message_id),
+                published_chat_id = coalesce(?, published_chat_id),
                 post_number = coalesce(?, post_number),
                 published_at = coalesce(?, published_at),
                 updated_at = ?
             WHERE id = ?
             """,
-            (status, published_message_id, post_number, publish_ts, now_iso, listing_id),
+            (
+                status, published_message_id, published_chat_id, post_number,
+                publish_ts, now_iso, listing_id,
+            ),
         )
+
+
+def touch_publish_claim(
+    listing_id: int, db_path: Optional[str] = None
+) -> bool:
+    """Heartbeat a 'publishing' claim (F6).
+
+    A publish can sleep in FloodWait far longer than the stale-claim grace;
+    the owner touches ``updated_at`` periodically so recovery only ever
+    reclaims claims whose owner actually died.
+    """
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with db_session(db_path) as conn:
+        cur = conn.execute(
+            "UPDATE listings SET updated_at = ? "
+            "WHERE id = ? AND status = 'publishing'",
+            (now_iso, listing_id),
+        )
+        return cur.rowcount > 0
 
 def send_to_manual_review(
     listing_id: int, db_path: Optional[str] = None
@@ -487,6 +530,43 @@ def set_published_photo_message_ids(
             (json.dumps([int(i) for i in message_ids]) if message_ids else None,
              now_iso, listing_id),
         )
+
+
+def add_published_photo_message_ids(
+    listing_id: int,
+    message_ids: List[int],
+    db_path: Optional[str] = None,
+) -> List[int]:
+    """Merge extra photo ids into the stored set, incrementally (F27).
+
+    Called the moment an overflow/album send lands — before the text post
+    exists — so a crash in between still knows exactly which photo messages
+    are on the channel (forwarding/SOLD/cleanup can cover them, and a retry
+    never re-sends them). Returns the full stored set, order preserved.
+    """
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with db_session(db_path, immediate=True) as conn:
+        row = conn.execute(
+            "SELECT published_photo_message_ids FROM listings WHERE id = ?",
+            (listing_id,),
+        ).fetchone()
+        existing = get_published_photo_message_ids(
+            {"published_photo_message_ids": row[0]} if row else None
+        )
+        merged = list(existing)
+        for mid in message_ids or []:
+            try:
+                mid = int(mid)
+            except (TypeError, ValueError):
+                continue
+            if mid not in merged:
+                merged.append(mid)
+        conn.execute(
+            "UPDATE listings SET published_photo_message_ids = ?, "
+            "updated_at = ? WHERE id = ?",
+            (json.dumps(merged) if merged else None, now_iso, listing_id),
+        )
+        return merged
 
 
 def get_published_photo_message_ids(
@@ -1124,11 +1204,23 @@ def claim_listing_for_publish(
     committed = ("claimed", "publishing", "published")
     placeholders = ",".join("?" for _ in committed)
     with db_session(db_path) as conn:
+        # F1/F6: pin the intended publish channel at claim time so stale
+        # recovery verifies the channel the send targeted, even if the
+        # main channel changes while the claim is in flight.
+        main_row = conn.execute(
+            "SELECT value FROM app_settings WHERE key = 'dest_channel'"
+        ).fetchone()
+        intended_channel = (
+            (main_row["value"].strip() if main_row and main_row["value"] else "")
+            or (os.environ.get("DEST_CHANNEL", "") or "").strip()
+            or None
+        )
         cursor = conn.execute(
             f"""
             UPDATE listings
             SET status = 'publishing',
-                post_number = ?,
+                post_number = COALESCE(post_number, ?),
+                published_chat_id = COALESCE(?, published_chat_id),
                 publish_retry_at = NULL,
                 updated_at = ?
             WHERE id = ?
@@ -1143,7 +1235,7 @@ def claim_listing_for_publish(
                       AND twin.status IN ({placeholders})
               ))
             """,
-            (post_number, now_iso, listing_id, cutoff, *committed),
+            (post_number, intended_channel, now_iso, listing_id, cutoff, *committed),
         )
         return cursor.rowcount > 0
 
@@ -1309,15 +1401,161 @@ def claim_stale_received_listing(
         return claimed
 
 def mark_listing_sold(listing_id: int, db_path: Optional[str] = None) -> bool:
-    """Mark a listing as sold."""
+    """Mark a listing as sold (compat shim; the Sold flow claims atomically
+    via claim_listing_sold). Never resurrects an unpublished row into sold."""
     now_iso = datetime.now(timezone.utc).isoformat()
     with db_session(db_path) as conn:
         cur = conn.execute(
             """
             UPDATE listings
             SET status = 'sold', updated_at = ?
-            WHERE id = ?
+            WHERE id = ? AND status IN ('published', 'sold')
             """,
             (now_iso, listing_id),
         )
         return cur.rowcount > 0
+
+
+# ---------------------------------------------------------------------------
+# Sold claim / reply tracking, stable post number, FloodWait deferral,
+# pending copy-edit (F16/F17/F29)
+# ---------------------------------------------------------------------------
+
+def claim_listing_sold(listing_id: int, db_path: Optional[str] = None) -> bool:
+    """Atomically claim the Sold transition (published -> sold), once (F17).
+
+    The single-statement guard is the claim: two Sold taps racing can no
+    longer both run the reply+delete sequence as if each owned it. The
+    loser (and any later retry) sees status 'sold' and resumes only the
+    outstanding tracked work — un-sent reply, un-deleted copies — instead
+    of repeating finished steps. Returns True only for the winner.
+    """
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with db_session(db_path) as conn:
+        cur = conn.execute(
+            """
+            UPDATE listings
+            SET status = 'sold', sold_claimed_at = ?, updated_at = ?
+            WHERE id = ? AND status = 'published'
+              AND published_message_id IS NOT NULL
+            """,
+            (now_iso, now_iso, listing_id),
+        )
+        return cur.rowcount > 0
+
+
+def set_sold_reply_state(
+    listing_id: int,
+    status: str,
+    message_id: Optional[int] = None,
+    error: Optional[str] = None,
+    db_path: Optional[str] = None,
+) -> None:
+    """Record the main-channel Sold reply state ('sending'/'sent'/'failed').
+
+    Persisted so a Sold retry never posts the reply twice, and the admin
+    report can say honestly whether it landed.
+    """
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with db_session(db_path) as conn:
+        conn.execute(
+            """
+            UPDATE listings
+            SET sold_reply_status = ?,
+                sold_reply_message_id = COALESCE(?, sold_reply_message_id),
+                sold_reply_error = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (status, message_id, (error or None) and str(error)[:500],
+             now_iso, listing_id),
+        )
+
+
+def count_published_posts(db_path: Optional[str] = None) -> int:
+    """Posts already on a main channel (published or sold), for the
+    change-main-channel warning about old posts staying behind."""
+    with db_session(db_path) as conn:
+        row = conn.execute(
+            """
+            SELECT COUNT(*) AS c FROM listings
+            WHERE status IN ('published', 'sold')
+              AND published_message_id IS NOT NULL
+            """
+        ).fetchone()
+        return int(row["c"]) if row else 0
+
+
+def reserve_post_number(listing_id: int, db_path: Optional[str] = None) -> int:
+    """The listing's post number, reserved once and stable across retries.
+
+    Every publish retry used to draw a fresh number, so the rendered text
+    changed per attempt and broke exact-text duplicate confirmation (F29).
+    The first reservation is persisted on the row; later calls return it.
+    """
+    with db_session(db_path, immediate=True) as conn:
+        row = conn.execute(
+            "SELECT post_number FROM listings WHERE id = ?", (listing_id,)
+        ).fetchone()
+        if row is not None and row["post_number"] is not None:
+            return int(row["post_number"])
+    number = next_post_number(db_path=db_path)
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with db_session(db_path, immediate=True) as conn:
+        conn.execute(
+            "UPDATE listings SET post_number = ?, updated_at = ? "
+            "WHERE id = ? AND post_number IS NULL",
+            (number, now_iso, listing_id),
+        )
+        row = conn.execute(
+            "SELECT post_number FROM listings WHERE id = ?", (listing_id,)
+        ).fetchone()
+        return int(row["post_number"]) if row and row["post_number"] is not None else number
+
+
+def defer_publish_floodwait(
+    listing_id: int, delay_seconds: float, db_path: Optional[str] = None
+) -> bool:
+    """Park a publish claim for a FloodWait WITHOUT eating retry budget.
+
+    A FloodWait means nothing was sent and the account is throttled; it is
+    not a failed attempt. The row returns to 'approved' with
+    ``publish_retry_at`` at the end of the wait (capped at 1h so a huge
+    wait is re-probed rather than parking the queue for hours), and
+    ``retry_count`` is left exactly as it was (F29).
+    """
+    delay = max(1.0, min(float(delay_seconds or 1), 3600.0))
+    now = datetime.now(timezone.utc)
+    retry_at = (now + timedelta(seconds=delay)).isoformat()
+    with db_session(db_path) as conn:
+        cur = conn.execute(
+            """
+            UPDATE listings
+            SET status = 'approved', publish_retry_at = ?,
+                last_error = ?, updated_at = ?
+            WHERE id = ? AND status = 'publishing'
+              AND published_message_id IS NULL
+            """,
+            (retry_at, f"floodwait deferred {int(delay)}s",
+             now.isoformat(), listing_id),
+        )
+        return cur.rowcount > 0
+
+
+def set_pending_copy_edit(
+    listing_id: int,
+    text: Optional[str],
+    entities_json: Optional[str] = None,
+    db_path: Optional[str] = None,
+) -> None:
+    """Persist the latest edited post text for forwarded-copy sync (F16).
+
+    Forwarded copies that could not be edited stay 'stale'; the retry
+    button re-applies exactly this text/entities, even after a restart.
+    """
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with db_session(db_path) as conn:
+        conn.execute(
+            "UPDATE listings SET pending_copy_edit_text = ?, "
+            "pending_copy_edit_entities = ?, updated_at = ? WHERE id = ?",
+            (text, entities_json, now_iso, listing_id),
+        )

@@ -312,7 +312,8 @@ def _destination_url(listing: dict) -> Optional[str]:
     """Link back to the republished post in the destination channel."""
     if not listing.get("published_message_id"):
         return None
-    ref = (ab.DEST_CHANNEL or "").strip()
+    # F1: link to the channel the post actually went to.
+    ref = (listing.get("published_chat_id") or ab.get_dest_channel() or "").strip()
     if not ref:
         return None
     if not ref.startswith("@") and not ref.startswith("-100"):
@@ -520,21 +521,26 @@ def _channel_id_from_fwd(fwd) -> Optional[int]:
     """
     if fwd is None:
         return None
+    # Return the MARKED id: channels/supergroups -100<id>, basic groups
+    # plain -<id>. Returning the bare id made callers re-mark a basic
+    # group into a bogus -100 channel that can never resolve (F29).
     from_id = getattr(fwd, "from_id", None)
     if isinstance(from_id, PeerChannel):
-        return from_id.channel_id
+        return ab.db.normalize_peer_id(from_id.channel_id, "channel")
     if isinstance(from_id, PeerChat):
-        return from_id.chat_id
+        return ab.db.normalize_peer_id(from_id.chat_id, "chat")
     # Legacy Telethon exposes the id directly on the header.
-    for attr in ("channel_id", "chat_id"):
-        cid = getattr(fwd, attr, None)
-        if cid:
-            return int(cid)
+    cid = getattr(fwd, "channel_id", None)
+    if cid:
+        return ab.db.normalize_peer_id(int(cid), "channel")
+    cid = getattr(fwd, "chat_id", None)
+    if cid:
+        return ab.db.normalize_peer_id(int(cid), "chat")
     saved_from_peer = getattr(fwd, "saved_from_peer", None)
     if isinstance(saved_from_peer, PeerChannel):
-        return saved_from_peer.channel_id
+        return ab.db.normalize_peer_id(saved_from_peer.channel_id, "channel")
     if isinstance(saved_from_peer, PeerChat):
-        return saved_from_peer.chat_id
+        return ab.db.normalize_peer_id(saved_from_peer.chat_id, "chat")
     return None
 
 

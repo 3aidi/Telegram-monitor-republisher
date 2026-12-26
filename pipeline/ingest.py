@@ -230,6 +230,17 @@ async def handle_joined_destination_group(
     if not is_group_chat(chat):
         return False
 
+    # The main account is never a destination-sync subject: this flow
+    # registers destinations and LEAVES unwritable groups.
+    import admin_bot as _ab
+    import services.forwarders_manager as _fwd_mgr
+
+    if primary_client is _ab.user_client_ref or (
+        _fwd_mgr.session_name_of(primary_client) == _fwd_mgr.MAIN_SESSION_NAME
+    ):
+        logger.warning("Refusing destination sync on the main account")
+        return False
+
     chat_id = db.normalize_channel_id(chat)
     if not chat_id:
         return False
@@ -243,52 +254,65 @@ async def handle_joined_destination_group(
         store_ref = f"@{username.lower()}" if username else str(chat_id)
         title = (getattr(chat, "title", None) or username or f"chat {chat_id}")[:100]
 
-        existing_rows = await db.run_async(db.list_destinations)
-        existing_refs = {str(d["chat_id"]) for d in existing_rows}
-        if store_ref in existing_refs or str(chat_id) in existing_refs:
+        existing = await db.run_async(
+            db.find_destination, store_ref,
+            peer_id=chat_id, username=username,
+        )
+        if existing is not None:
+            # Same group under either identity form: refresh the pinned
+            # identity instead of registering a duplicate (F2/F19).
+            await db.run_async(
+                db.update_destination_identity, existing["id"],
+                peer_id=chat_id, username=username, title=title,
+            )
             return False
-        pool = [c for c in m.forward_clients_pool if c and (not hasattr(c, "is_connected") or c.is_connected())]
+        pool = [
+            c for c in m.forward_clients_pool
+            if c and c is not _ab.user_client_ref
+            and (not hasattr(c, "is_connected") or c.is_connected())
+        ]
         if primary_client not in pool:
             pool.append(primary_client)
 
         other_clients = [c for c in pool if c != primary_client]
 
-        # 1. Try to join from all other forward accounts
+        # 1. Cascade-join the other forwarders through the classified
+        # engine (per-account lock, verified membership, restriction
+        # stops) — sequentially, never a parallel burst. The primary
+        # forwarder (already a member) assists private groups by
+        # exporting an invite; the main account is not involved.
         if other_clients:
-            if username:
-                from telethon.tl.functions.channels import JoinChannelRequest
-                from telethon.errors import UserAlreadyParticipantError
-                for cl in other_clients:
-                    try:
-                        await cl(JoinChannelRequest(f"@{username}"))
-                        logger.info("Forward account joined %s (@%s)", title, username)
-                    except UserAlreadyParticipantError:
-                        pass
-                    except Exception as join_err:
-                        logger.warning("Forward account could not join %s (@%s): %s", title, username, join_err)
-            else:
-                invite_hash = None
+            invite_link = None
+            if not username:
                 try:
                     from telethon.tl.functions.messages import ExportChatInviteRequest
                     inv = await primary_client(ExportChatInviteRequest(chat))
-                    link = getattr(inv, "link", None)
-                    if link:
-                        from services.forwarders_manager import parse_invite_hash
-                        invite_hash = parse_invite_hash(link)
-                except Exception:
-                    pass
-
-                if invite_hash:
-                    from telethon.tl.functions.messages import ImportChatInviteRequest
-                    from telethon.errors import UserAlreadyParticipantError
-                    for cl in other_clients:
-                        try:
-                            await cl(ImportChatInviteRequest(invite_hash))
-                            logger.info("Forward account joined private group %s via invite hash", title)
-                        except UserAlreadyParticipantError:
-                            pass
-                        except Exception as join_err:
-                            logger.warning("Forward account could not join private group %s: %s", title, join_err)
+                    invite_link = getattr(inv, "link", None)
+                except Exception as exc:
+                    kind, _seconds = _fwd_mgr.classify_join_error(exc)
+                    if kind in _fwd_mgr.STOP_KINDS:
+                        logger.warning(
+                            "Invite export stopped for %s: %s", title, exc
+                        )
+            dest_row = {
+                "id": None, "chat_id": store_ref, "title": title,
+                "invite_link": invite_link, "peer_id": chat_id,
+            }
+            for cl in other_clients:
+                res = await _fwd_mgr.auto_join_destinations_for_client(
+                    cl, destinations=[dest_row], delay_seconds=0,
+                )
+                if res["joined"] or res["already_member"]:
+                    logger.info(
+                        "Forward account %s in %s (%s)",
+                        res.get("account_label"), title, store_ref,
+                    )
+                else:
+                    logger.warning(
+                        "Forward account %s could not join %s: %s",
+                        res.get("account_label"), title,
+                        res.get("stopped_reason") or res.get("details"),
+                    )
 
         # 2. Check if writable from at least one account
         writable_accounts = []
@@ -305,7 +329,18 @@ async def handle_joined_destination_group(
 
         # 3. Decision: Writable from AT LEAST ONE account
         if writable_accounts:
-            await db.run_async(db.add_destination, store_ref, title, True)
+            try:
+                await db.run_async(
+                    db.add_destination, store_ref, title, True,
+                    peer_id=chat_id, username=username,
+                )
+            except ValueError as exc:
+                # Main/source channel: never a destination (F18). Do not
+                # leave it — accounts may legitimately belong there.
+                logger.warning(
+                    "Not registering %s as destination: %s", title, exc
+                )
+                return False
             logger.info(
                 "Auto-registered new destination %s (%s): %d/%d forward account(s) can write",
                 title, store_ref, len(writable_accounts), len(pool),
@@ -368,10 +403,25 @@ async def sync_destinations_from_forward_client(
     registered as active destinations so publications are forwarded to them.
     """
     newly_added = 0
+    import admin_bot as _ab
+    import services.forwarders_manager as _fwd_mgr
+
+    if forward_client is _ab.user_client_ref or (
+        _fwd_mgr.session_name_of(forward_client) == _fwd_mgr.MAIN_SESSION_NAME
+    ):
+        logger.warning("Refusing /syncdestinations on the main account")
+        return 0
     try:
-        dialogs = await forward_client.get_dialogs(limit=200)
+        # All dialogs, paginated — accounts in >200 groups were truncated.
+        dialogs = await _fwd_mgr.all_dialogs(forward_client)
         existing_rows = await db.run_async(db.list_destinations)
-        existing = {str(d["chat_id"]): d for d in existing_rows}
+        existing = {}
+        for d in existing_rows:
+            existing[str(d["chat_id"])] = d
+            if d.get("peer_id") is not None:
+                existing[str(d["peer_id"])] = d
+            if d.get("username"):
+                existing[f"@{d['username']}"] = d
 
         for d in dialogs:
             entity = getattr(d, "entity", None)
@@ -421,8 +471,33 @@ async def forwarding_worker(
     by simply draining whatever is still pending.
     """
     interval = m.FORWARD_WORKER_INTERVAL if interval is None else interval
+    reconcile_interval = float(
+        getattr(m, "FORWARD_RECONCILE_INTERVAL_SECONDS", 60) or 60
+    )
+    last_reconcile = 0.0
     while not stop_event.is_set():
         try:
+            # F7/F8/F21 reconciliation sweeper: queue missing fan-out rows
+            # for published posts, reset stale forwarding claims, expire
+            # stale queued rows, cancel sold rows. Periodic, not just at
+            # startup, so a fast restart cannot strand a claimed row.
+            now_mono = time.monotonic()
+            if now_mono - last_reconcile >= reconcile_interval:
+                last_reconcile = now_mono
+                try:
+                    counts = await db.run_async(
+                        db.reconcile_forwardings,
+                        max_age_hours=getattr(
+                            m, "DESTINATION_PENDING_MAX_AGE_HOURS", 12
+                        ),
+                        stale_claim_grace_seconds=getattr(
+                            m, "FORWARD_STALE_CLAIM_GRACE_SECONDS", 300
+                        ),
+                    )
+                    if any(counts.values()):
+                        logger.info("Forwarding reconciliation: %s", counts)
+                except Exception:
+                    logger.exception("Forwarding reconciliation failed")
             await m._drain_forward_queue(client, forward_client, bot_client=bot_client)
         except asyncio.CancelledError:
             raise

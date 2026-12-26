@@ -288,20 +288,31 @@ async def _edit_destination_menu(event, d: dict) -> None:
     if d.get("last_error"):
         reason = str(d["last_error"]).split(" (caused by")[0][:120]
         health_lines += ab.texts.DEST_HEALTH_LAST_ERR.format(reason=reason)
-    id_line = _destination_id_line(d.get("chat_id"))
-    open_chat = _destination_open_button(d.get("chat_id"))
+    display_ref = (
+        f"@{d['username']}" if d.get("username") else d.get("chat_id")
+    )
+    id_line = _destination_id_line(display_ref)
+    open_chat = _destination_open_button(display_ref)
     inv_link = d.get("invite_link")
     is_numeric = str(d.get("chat_id") or "").lstrip("-").isdigit()
     rows = []
     toggle_btn = Button.inline(toggle_label, data=f"desttoggle:{did}")
     rows.append([open_chat, toggle_btn] if open_chat is not None else [toggle_btn])
+    # Sync Accounts is ALWAYS available: public groups join by @username,
+    # private ones by invite/main-assist. Hiding it for public destinations
+    # hid it exactly where it works best.
     if inv_link:
         rows.append([
             Button.inline("🔗 Update Link", data=f"destlink:{did}"),
             Button.inline("🚀 Sync Accounts", data=f"destjoin:{did}"),
         ])
-    elif is_numeric:
-        rows.append([Button.inline("🔗 Set Invite Link", data=f"destlink:{did}")])
+    elif is_numeric and not d.get("username"):
+        rows.append([
+            Button.inline("🔗 Set Invite Link", data=f"destlink:{did}"),
+            Button.inline("🚀 Sync Accounts", data=f"destjoin:{did}"),
+        ])
+    else:
+        rows.append([Button.inline("🚀 Sync Accounts", data=f"destjoin:{did}")])
     rows.append([Button.inline(ab.texts.BTN_DELETE_PERM, data=f"destdel:{did}", style="danger")])
     rows.append([Button.inline(ab.texts.BTN_BACK, data="menu:destinations")])
     header = ab.texts.DEST_HEADER.format(
@@ -313,7 +324,7 @@ async def _edit_destination_menu(event, d: dict) -> None:
         header += f"\n{id_line}"
     if inv_link:
         header += f"\nInvite Link: `{inv_link}`"
-    elif str(d.get("chat_id") or "").lstrip("-").isdigit():
+    elif is_numeric and not d.get("username"):
         header += "\nInvite Link: None (private group)"
     await ab._message_delete_send(
         event,
@@ -338,7 +349,9 @@ async def _resolve_destination_peer(target) -> Optional[object]:
             return await cl.get_entity(target)
         except Exception:
             try:
-                await cl.get_dialogs(limit=100)
+                import services.forwarders_manager as fwd_mgr
+
+                await fwd_mgr.all_dialogs(cl)
                 return await cl.get_entity(target)
             except Exception:
                 pass
@@ -346,25 +359,49 @@ async def _resolve_destination_peer(target) -> Optional[object]:
 
 
 def _forwarder_status(acct: dict, idx: int, connected_sessions) -> str:
-    """One account's status label, shared by the list and the remove picker."""
+    """One account's status label, shared by the list and the remove picker.
+
+    Identity is the session name only — the old positional fallback labelled
+    accounts Ready/Offline by list position when the first account was
+    offline. Persisted health wins over mere connectivity."""
     if not acct.get("active"):
         return "🟡 Paused"
-    s_name = acct.get("session_name")
-    is_conn = s_name in connected_sessions or (
-        len(ab.forward_clients_ref) >= idx
-        and getattr(ab.forward_clients_ref[idx - 1], "is_connected", lambda: False)()
-    )
-    return "🟢 Ready" if is_conn else "🔴 Offline"
+    status = (acct.get("status") or "").lower()
+    if status in ("unauthorized", "dead"):
+        return "🔴 Unauthorized" if status == "unauthorized" else "🔴 Dead"
+    if status == "rejected_main":
+        return "🔴 Main account (rejected)"
+    if status == "duplicate":
+        return "🟡 Duplicate"
+    cooldown = acct.get("cooldown_until")
+    if cooldown:
+        try:
+            from datetime import datetime, timezone
+
+            until = datetime.fromisoformat(str(cooldown))
+            if until.tzinfo is None:
+                until = until.replace(tzinfo=timezone.utc)
+            if until > datetime.now(timezone.utc):
+                return "🟡 Restricted (cooling down)"
+        except (TypeError, ValueError):
+            pass
+    if status == "restricted":
+        return "🟡 Restricted"
+    return "🟢 Ready" if acct.get("session_name") in connected_sessions else "🔴 Offline"
 
 
 def _connected_session_names() -> set:
     names = set()
     for cl in ab.forward_clients_ref:
         try:
+            if not (hasattr(cl, "is_connected") and cl.is_connected()):
+                continue
             if hasattr(cl, "session") and hasattr(cl.session, "filename"):
                 fn = os.path.splitext(os.path.basename(str(cl.session.filename or "")))[0]
                 if fn:
                     names.add(fn)
+            elif getattr(cl, "session_name", None):
+                names.add(cl.session_name)
         except Exception:
             pass
     return names
@@ -441,6 +478,17 @@ async def _forwarders_remove_picker_payload(page: int = 0) -> Tuple[str, List[Li
     return text, buttons
 
 
+async def _join_new_destination(dest: dict) -> str:
+    """Join every connected forwarder into a just-added destination and
+    return the honest per-account report for the success message."""
+    import services.forwarders_manager as fwd_mgr
+
+    outcomes = await fwd_mgr.join_destination_for_all_accounts(
+        dest, list(ab.forward_clients_ref), user_client=ab.user_client_ref
+    )
+    return fwd_mgr.format_join_report(outcomes)
+
+
 async def _run_add_destination_flow(event, text: str, fwd=None) -> None:
     """Resolve-first, then-persist add flow used by /adddestination and the wizard.
 
@@ -457,14 +505,31 @@ async def _run_add_destination_flow(event, text: str, fwd=None) -> None:
                 buttons=ab._home_keyboard(),
             )
             return
-        chat_ref = ab.db.normalize_channel_id(raw_chat_id)
+        chat_ref = ab.db.normalize_peer_id(raw_chat_id)
         entity = await _resolve_destination_peer(chat_ref)
+        if _peer_refs(chat_ref, entity) & _peer_refs(ab.get_dest_channel()):
+            await event.reply(
+                "⚠️ That chat is the main channel — it cannot also be a "
+                "destination.",
+                buttons=ab._home_keyboard(), parse_mode="markdown",
+            )
+            return
         display = ab._entity_display(entity, fallback=f"chat {chat_ref}")
         entity_username = (
             (getattr(entity, "username", None) or "").strip().lstrip("@") or None
         )
         store_ref = f"@{entity_username.lower()}" if entity_username else chat_ref
-        await ab.db.run_async(ab.db.add_destination, store_ref, display, True)
+        try:
+            did = await ab.db.run_async(
+                ab.db.add_destination, store_ref, display, True,
+                peer_id=chat_ref, username=entity_username,
+            )
+        except ValueError as exc:
+            await event.reply(
+                ab.texts.DEST_ADD_ERROR.format(error=exc),
+                buttons=ab._home_keyboard(),
+            )
+            return
         await ab.db.run_async(
             ab.db.record_audit,
             "destination_added",
@@ -472,12 +537,17 @@ async def _run_add_destination_flow(event, text: str, fwd=None) -> None:
             actor_id=ab.ADMIN_USER_ID,
             detail=f"forwarded post -> {display} (id {chat_ref})",
         )
+        report = await _join_new_destination(
+            {"id": did, "chat_id": store_ref, "title": display,
+             "peer_id": chat_ref}
+        )
         await event.reply(
             ab.texts.DEST_ADD_BY_FWD.format(
                 display=_destination_markup(display),
                 id=_destination_markup(chat_ref),
-            ),
+            ) + f"\n\n{report}",
             buttons=ab._home_keyboard(),
+            parse_mode="markdown",
         )
         return
 
@@ -493,61 +563,134 @@ async def _run_add_destination_flow(event, text: str, fwd=None) -> None:
     from services.forwarders_manager import parse_invite_hash
     inv_hash = parse_invite_hash(raw_text)
     if inv_hash:
-        from telethon.tl.functions.messages import CheckChatInviteRequest, ImportChatInviteRequest
+        # The peer id is learned from a FORWARDER joining (or already being
+        # a member) — the main account only CHECKS the invite, it never
+        # joins a destination group to resolve it.
+        import services.forwarders_manager as fwd_mgr
+        from telethon.tl.functions.messages import CheckChatInviteRequest
         from telethon.tl.types import ChatInvite, ChatInviteAlready
-        from telethon.errors import UserAlreadyParticipantError
+
         resolved_title = None
         resolved_peer = None
-        clients_to_check = ([ab.user_client_ref] if ab.user_client_ref else []) + list(ab.forward_clients_ref)
-        for cl in clients_to_check:
-            if cl and hasattr(cl, "is_connected") and cl.is_connected():
-                try:
-                    res = await cl(CheckChatInviteRequest(inv_hash))
-                    if isinstance(res, ChatInviteAlready):
-                        resolved_peer = ab.db.normalize_channel_id(res.chat)
-                        resolved_title = getattr(res.chat, "title", "Private Group")
-                        break
-                    elif isinstance(res, ChatInvite):
-                        resolved_title = getattr(res, "title", "Private Group")
-                        try:
-                            upd = await cl(ImportChatInviteRequest(inv_hash))
-                            if getattr(upd, "chats", None):
-                                resolved_peer = ab.db.normalize_channel_id(upd.chats[0])
-                                resolved_title = getattr(upd.chats[0], "title", resolved_title)
-                                break
-                        except UserAlreadyParticipantError:
-                            pass
-                        except Exception:
-                            pass
-                except UserAlreadyParticipantError:
-                    pass
-                except Exception:
-                    pass
+        resolved_username = None
+        connected_fwd = [
+            fc for fc in ab.forward_clients_ref
+            if fc and hasattr(fc, "is_connected") and fc.is_connected()
+        ]
+        checkers = connected_fwd + (
+            [ab.user_client_ref]
+            if ab.user_client_ref and ab.user_client_ref.is_connected() else []
+        )
+        for cl in checkers:
+            try:
+                res = await cl(CheckChatInviteRequest(inv_hash))
+            except Exception as exc:
+                kind, _seconds = fwd_mgr.classify_join_error(exc)
+                if kind == "invite_dead":
+                    await event.reply(
+                        "🔴 **Invite link is dead** (expired/invalid) — "
+                        "destination not added. Send a fresh invite link.",
+                        buttons=ab._home_keyboard(), parse_mode="markdown",
+                    )
+                    return
+                continue
+            if isinstance(res, ChatInviteAlready):
+                resolved_peer = ab.db.normalize_channel_id(res.chat)
+                resolved_title = getattr(res.chat, "title", "Private Group")
+                resolved_username = getattr(res.chat, "username", None)
+                break
+            if isinstance(res, ChatInvite):
+                resolved_title = getattr(res, "title", "Private Group")
 
-        if resolved_peer is not None:
-            await ab.db.run_async(ab.db.add_destination, resolved_peer, resolved_title, True, raw_text)
-            await ab.db.run_async(
-                ab.db.record_audit,
-                "destination_added",
-                None,
-                actor_id=ab.ADMIN_USER_ID,
-                detail=f"{raw_text} -> {resolved_title} ({resolved_peer})",
+        if resolved_peer is None:
+            if not connected_fwd:
+                await event.reply(
+                    "⚠️ **Cannot add by invite right now:** no forwarder "
+                    "account is connected to join and verify this group "
+                    "(the main account will not join destination groups). "
+                    "Bring a forwarder online, or add the numeric group ID.",
+                    buttons=ab._home_keyboard(), parse_mode="markdown",
+                )
+                return
+            join_notes = []
+            for fc in connected_fwd:
+                outcome = await fwd_mgr.join_via_invite_link(fc, raw_text)
+                if outcome["status"] == "pending":
+                    await event.reply(
+                        f"🟡 **Join request pending** for "
+                        f"{resolved_title or 'this group'} — "
+                        f"{outcome['account_label']} is awaiting admin "
+                        "approval, so the destination was **not added yet**. "
+                        "Add it again after approval.",
+                        buttons=ab._home_keyboard(), parse_mode="markdown",
+                    )
+                    return
+                if outcome["peer_id"]:
+                    resolved_peer = outcome["peer_id"]
+                    resolved_title = outcome["title"] or resolved_title
+                    break
+                join_notes.append(
+                    f"• {outcome['account_label']}: {outcome['reason'] or outcome['status']}"
+                )
+            if resolved_peer is None:
+                await event.reply(
+                    "🔴 **Could not join via this invite** — destination "
+                    "not added.\n" + "\n".join(join_notes),
+                    buttons=ab._home_keyboard(), parse_mode="markdown",
+                )
+                return
+
+        try:
+            did = await ab.db.run_async(
+                ab.db.add_destination, resolved_peer, resolved_title, True,
+                raw_text, peer_id=resolved_peer, username=resolved_username,
             )
-            for fc in ab.forward_clients_ref:
-                if fc and hasattr(fc, "is_connected") and fc.is_connected():
-                    try:
-                        await fc(ImportChatInviteRequest(inv_hash))
-                    except Exception:
-                        pass
+        except ValueError as exc:
             await event.reply(
-                f"✅ **Destination Added:** {resolved_title}\nID: `{resolved_peer}`\nInvite Link: `{raw_text}`",
+                ab.texts.DEST_ADD_ERROR.format(error=exc),
                 buttons=ab._home_keyboard(),
-                parse_mode="markdown",
             )
             return
+        # Invite is bound to the peer it was verified to open (F29).
+        await ab.db.run_async(
+            ab.db.set_destination_invite_link,
+            did, raw_text, bound_peer_id=resolved_peer, verified=True,
+        )
+        await ab.db.run_async(
+            ab.db.record_audit,
+            "destination_added",
+            None,
+            actor_id=ab.ADMIN_USER_ID,
+            detail=f"invite -> {resolved_title} ({resolved_peer})",
+        )
+        report = await _join_new_destination(
+            {"id": did, "chat_id": str(resolved_peer),
+             "title": resolved_title, "invite_link": raw_text,
+             "peer_id": resolved_peer}
+        )
+        await event.reply(
+            f"✅ **Destination Added:** {resolved_title}\n"
+            f"ID: `{resolved_peer}`\n\n{report}",
+            buttons=ab._home_keyboard(),
+            parse_mode="markdown",
+        )
+        return
 
-    reference = int(numeric) if numeric is not None else (username or raw_text)
-    entity = await _resolve_destination_peer(reference)
+    if numeric is not None and numeric > 0:
+        # Bare positive id is ambiguous: basic group (-<id>) or channel
+        # (-100<id>). Resolve the basic form first so a basic group is
+        # never stored as a bogus -100 channel (F29).
+        entity = await _resolve_destination_peer(-numeric)
+        if entity is not None and type(entity).__name__ != "Chat":
+            entity = None
+        if entity is None:
+            entity = await _resolve_destination_peer(
+                ab.db.normalize_peer_id(numeric, "channel")
+            )
+        reference = numeric
+    else:
+        reference = int(numeric) if numeric is not None else (username or raw_text)
+        entity = await _resolve_destination_peer(reference)
 
     if entity is not None:
         entity_id = ab.db.normalize_channel_id(entity)
@@ -560,9 +703,26 @@ async def _run_add_destination_flow(event, text: str, fwd=None) -> None:
             if entity_username
             else (str(entity_id) if entity_id else username or raw_text)
         )
+        if _peer_refs(store_ref, entity) & _peer_refs(ab.get_dest_channel()):
+            await event.reply(
+                "⚠️ That chat is the main channel — it cannot also be a "
+                "destination.",
+                buttons=ab._home_keyboard(), parse_mode="markdown",
+            )
+            return
         is_invite = bool(re.search(r"(?:t\.me/\+|joinchat/)([\w-]+)", raw_text))
         inv_to_store = raw_text if is_invite else None
-        await ab.db.run_async(ab.db.add_destination, store_ref, display, True, inv_to_store)
+        try:
+            did = await ab.db.run_async(
+                ab.db.add_destination, store_ref, display, True, inv_to_store,
+                peer_id=entity_id, username=entity_username,
+            )
+        except ValueError as exc:
+            await event.reply(
+                ab.texts.DEST_ADD_ERROR.format(error=exc),
+                buttons=ab._home_keyboard(),
+            )
+            return
         await ab.db.run_async(
             ab.db.record_audit,
             "destination_added",
@@ -570,18 +730,41 @@ async def _run_add_destination_flow(event, text: str, fwd=None) -> None:
             actor_id=ab.ADMIN_USER_ID,
             detail=f"{text} -> {display}",
         )
+        report = await _join_new_destination(
+            {"id": did, "chat_id": store_ref, "title": display,
+             "invite_link": inv_to_store, "peer_id": entity_id}
+        )
         await event.reply(
             ab.texts.DEST_ADDED.format(
                 display=_destination_markup(store_ref if entity_username else display, store_ref)
-            ),
+            ) + f"\n\n{report}",
             buttons=ab._home_keyboard(),
+            parse_mode="markdown",
         )
         return
 
     if numeric is not None:
-        marked_id = ab.db.normalize_channel_id(numeric)
+        if _peer_refs(numeric) & _peer_refs(ab.get_dest_channel()):
+            await event.reply(
+                "⚠️ That chat is the main channel — it cannot also be a "
+                "destination.",
+                buttons=ab._home_keyboard(), parse_mode="markdown",
+            )
+            return
+        # Negative = already marked (basic group stays -<id>, F29).
+        marked_id = ab.db.normalize_peer_id(numeric)
         display = f"chat {marked_id}"
-        await ab.db.run_async(ab.db.add_destination, marked_id, display, True)
+        try:
+            did = await ab.db.run_async(
+                ab.db.add_destination, marked_id, display, True,
+                peer_id=marked_id,
+            )
+        except ValueError as exc:
+            await event.reply(
+                ab.texts.DEST_ADD_ERROR.format(error=exc),
+                buttons=ab._home_keyboard(),
+            )
+            return
         await ab.db.run_async(
             ab.db.record_audit,
             "destination_added",
@@ -589,11 +772,16 @@ async def _run_add_destination_flow(event, text: str, fwd=None) -> None:
             actor_id=ab.ADMIN_USER_ID,
             detail=f"{marked_id} (numeric) -> {display}",
         )
+        report = await _join_new_destination(
+            {"id": did, "chat_id": str(marked_id), "title": display,
+             "peer_id": marked_id}
+        )
         await event.reply(
             ab.texts.DEST_ADDED.format(
                 display=_destination_markup(display) + f" (ID {_destination_markup(marked_id)})"
-            ),
+            ) + f"\n\n{report}",
             buttons=ab._home_keyboard(),
+            parse_mode="markdown",
         )
         return
 
@@ -607,6 +795,159 @@ async def _run_add_destination_flow(event, text: str, fwd=None) -> None:
     )
 
 
+def _peer_refs(ref, entity=None) -> set:
+    """All textual forms of one peer, for main-vs-destination comparison."""
+    refs = set()
+    if ref is not None and str(ref).strip():
+        refs.add(str(ref).strip().lower())
+        marked = ab.db.normalize_peer_id(str(ref).strip())
+        if marked is not None:
+            refs.add(str(marked))
+    if entity is not None:
+        username = (getattr(entity, "username", None) or "").strip().lstrip("@")
+        if username:
+            refs.add(f"@{username.lower()}")
+        marked = ab.db.normalize_peer_id(entity)
+        if marked is not None:
+            refs.add(str(marked))
+    return refs
+
+
+def _publisher_can_post(entity, permissions=None) -> bool:
+    """Can the publishing account post to this entity?
+
+    Creator / admin-with-post-rights can post anywhere; a broadcast
+    channel rejects everyone else; groups accept members unless sending
+    is banned by default or for this participant.
+    """
+    if entity is None:
+        return False
+    if getattr(entity, "left", False) or getattr(entity, "deactivated", False):
+        return False
+    if getattr(entity, "creator", False):
+        return True
+    admin_rights = getattr(entity, "admin_rights", None)
+    if admin_rights is not None:
+        if getattr(entity, "broadcast", False):
+            return bool(getattr(admin_rights, "post_messages", False))
+        return True
+    if permissions is not None:
+        if getattr(permissions, "is_creator", False):
+            return True
+        if getattr(permissions, "is_admin", False):
+            post = getattr(permissions, "post_messages", None)
+            return True if post is None else bool(post)
+        if getattr(permissions, "send_messages", None) is False:
+            return False
+    if getattr(entity, "broadcast", False):
+        return False
+    banned = getattr(entity, "default_banned_rights", None)
+    if banned is not None and getattr(banned, "send_messages", False):
+        return False
+    return True
+
+
+async def _precheck_main_channel(target_ref, entity=None):
+    """Validate a main-channel change BEFORE persisting it (F18/F29).
+
+    Returns ``(ok, error_text, warnings, publisher_entity)``:
+    * main must not also be a destination (every post would forward a
+      second copy into the main channel itself);
+    * the PUBLISHING account (not the bot) must resolve the chat and be
+      able to post there — a channel only the bot admins is a dead main;
+    * changing away from a channel with old posts warns how many stay
+      behind (Sold/Edit/View for them still target the old channel).
+    """
+    refs = _peer_refs(target_ref, entity)
+    try:
+        destinations = ab.db.list_destinations(active_only=False)
+    except Exception:
+        destinations = []
+    for dest in destinations or []:
+        if str(dest.get("chat_id") or "").strip().lower() in refs:
+            return (
+                False,
+                "⚠️ **Not changed:** that chat is already a destination. "
+                "The main channel cannot also be a destination — every "
+                "post would be forwarded back into itself. Remove it "
+                "from Destinations first.",
+                [],
+                None,
+            )
+    publisher = ab.user_client_ref
+    if not publisher or not (
+        hasattr(publisher, "is_connected") and publisher.is_connected()
+    ):
+        return (
+            False,
+            "⚠️ **Not changed:** the publishing account is offline, so "
+            "posting access to the new main channel cannot be verified. "
+            "Reconnect it and try again.",
+            [],
+            None,
+        )
+    publisher_entity = None
+    for candidate in (entity, ab.db.to_peer_reference(target_ref)):
+        if candidate is None:
+            continue
+        try:
+            publisher_entity = await publisher.get_entity(candidate)
+            break
+        except Exception:
+            continue
+    if publisher_entity is None:
+        return (
+            False,
+            "⚠️ **Not changed:** the publishing account cannot access "
+            f"`{target_ref}`. Add that account to the channel (as admin "
+            "with Post Messages) first, then set it as main.",
+            [],
+            None,
+        )
+    # The resolved entity may reveal the destination clash (username vs id).
+    refs |= _peer_refs(None, publisher_entity)
+    for dest in destinations or []:
+        if str(dest.get("chat_id") or "").strip().lower() in refs:
+            return (
+                False,
+                "⚠️ **Not changed:** that chat is already a destination. "
+                "The main channel cannot also be a destination.",
+                [],
+                None,
+            )
+    permissions = None
+    if hasattr(publisher, "get_permissions"):
+        try:
+            permissions = await publisher.get_permissions(
+                publisher_entity, "me"
+            )
+        except Exception:
+            permissions = None
+    if not _publisher_can_post(publisher_entity, permissions):
+        return (
+            False,
+            "⚠️ **Not changed:** the publishing account cannot post in "
+            f"`{target_ref}` (not admin / no Post Messages permission). "
+            "Grant it admin with Post Messages first.",
+            [],
+            None,
+        )
+    warnings = []
+    current = (ab.get_dest_channel() or "").strip()
+    if current and current.lower() not in refs:
+        try:
+            old_posts = ab.db.count_published_posts()
+        except Exception:
+            old_posts = 0
+        if old_posts:
+            warnings.append(
+                f"⚠️ {old_posts} old post(s) stay in the previous main "
+                f"channel (`{current}`); Sold/Edit/View for those posts "
+                f"still belong to that channel, not the new one."
+            )
+    return True, "", warnings, publisher_entity
+
+
 async def _run_set_main_channel_flow(event, text: Optional[str] = None, fwd=None) -> None:
     """Validate, resolve, and persist the new main destination channel."""
     if fwd is not None:
@@ -618,10 +959,30 @@ async def _run_set_main_channel_flow(event, text: Optional[str] = None, fwd=None
                 parse_mode="markdown",
             )
             return
-        chat_ref = str(ab.db.normalize_channel_id(raw_chat_id))
+        chat_ref = str(ab.db.normalize_peer_id(raw_chat_id))
         entity = await _resolve_destination_peer(ab.db.to_peer_reference(chat_ref))
+        ok, error, warnings, publisher_entity = await _precheck_main_channel(
+            chat_ref, entity
+        )
+        if not ok:
+            await event.reply(
+                error, buttons=ab._home_keyboard(), parse_mode="markdown"
+            )
+            return
+        entity = publisher_entity or entity
         display = ab._entity_display(entity, fallback=f"channel {chat_ref}")
         old_channel = ab.get_dest_channel()
+        if await ab.db.run_async(
+            ab.db.find_destination, chat_ref, peer_id=chat_ref,
+            username=getattr(entity, "username", None),
+        ) is not None:
+            await event.reply(
+                "⚠️ That chat is already a destination — delete it from "
+                "Destinations before making it the main channel.",
+                buttons=ab._home_keyboard(),
+                parse_mode="markdown",
+            )
+            return
         ab.set_dest_channel(chat_ref)
         await ab.db.run_async(
             ab.db.record_audit,
@@ -630,11 +991,14 @@ async def _run_set_main_channel_flow(event, text: Optional[str] = None, fwd=None
             actor_id=ab.ADMIN_USER_ID,
             detail=f"{old_channel} -> {chat_ref} ({display})",
         )
+        reply_text = ab.texts.MAIN_CHANNEL_UPDATED.format(
+            display=f"{display} (`{chat_ref}`)",
+            previous=old_channel or "None",
+        )
+        if warnings:
+            reply_text += "\n\n" + "\n".join(warnings)
         await event.reply(
-            ab.texts.MAIN_CHANNEL_UPDATED.format(
-                display=f"{display} (`{chat_ref}`)",
-                previous=old_channel or "None",
-            ),
+            reply_text,
             buttons=ab._home_keyboard(),
             parse_mode="markdown",
         )
@@ -651,7 +1015,9 @@ async def _run_set_main_channel_flow(event, text: Optional[str] = None, fwd=None
         return
 
     if numeric is not None:
-        target_ref = str(ab.db.normalize_channel_id(numeric))
+        # Negative ids are already marked: a basic group (-<id>) must not
+        # be re-marked into a -100 channel (F29).
+        target_ref = str(ab.db.normalize_peer_id(numeric))
     elif raw_text.startswith("-100") and raw_text[1:].isdigit():
         target_ref = raw_text
     elif username:
@@ -660,8 +1026,35 @@ async def _run_set_main_channel_flow(event, text: Optional[str] = None, fwd=None
         target_ref = raw_text
 
     entity = await _resolve_destination_peer(ab.db.to_peer_reference(target_ref))
+    ok, error, warnings, publisher_entity = await _precheck_main_channel(
+        target_ref, entity
+    )
+    if not ok:
+        await event.reply(
+            error, buttons=ab._home_keyboard(), parse_mode="markdown"
+        )
+        return
+    entity = publisher_entity or entity
     old_channel = ab.get_dest_channel()
-    ab.set_dest_channel(target_ref)
+    entity_peer = ab.db.normalize_channel_id(entity) if entity is not None else None
+    if await ab.db.run_async(
+        ab.db.find_destination, target_ref, peer_id=entity_peer,
+        username=getattr(entity, "username", None) if entity is not None else None,
+    ) is not None:
+        await event.reply(
+            "⚠️ That chat is already a destination — delete it from "
+            "Destinations before making it the main channel.",
+            buttons=ab._home_keyboard(),
+            parse_mode="markdown",
+        )
+        return
+    try:
+        ab.set_dest_channel(target_ref)
+    except ValueError as exc:
+        await event.reply(
+            f"⚠️ {exc}", buttons=ab._home_keyboard(), parse_mode="markdown"
+        )
+        return
     await ab.db.run_async(
         ab.db.record_audit,
         "main_channel_changed",
@@ -670,25 +1063,18 @@ async def _run_set_main_channel_flow(event, text: Optional[str] = None, fwd=None
         detail=f"{old_channel} -> {target_ref}",
     )
 
-    if entity is not None:
-        display = ab._entity_display(entity, fallback=target_ref)
-        await event.reply(
-            ab.texts.MAIN_CHANNEL_UPDATED.format(
-                display=f"{display} (`{target_ref}`)",
-                previous=old_channel or "None",
-            ),
-            buttons=ab._home_keyboard(),
-            parse_mode="markdown",
-        )
-    else:
-        await event.reply(
-            ab.texts.MAIN_CHANNEL_UPDATED_UNVERIFIED.format(
-                channel=target_ref,
-                previous=old_channel or "None",
-            ),
-            buttons=ab._home_keyboard(),
-            parse_mode="markdown",
-        )
+    display = ab._entity_display(entity, fallback=target_ref)
+    reply_text = ab.texts.MAIN_CHANNEL_UPDATED.format(
+        display=f"{display} (`{target_ref}`)",
+        previous=old_channel or "None",
+    )
+    if warnings:
+        reply_text += "\n\n" + "\n".join(warnings)
+    await event.reply(
+        reply_text,
+        buttons=ab._home_keyboard(),
+        parse_mode="markdown",
+    )
 
 
 def _home_button_row() -> List[List[object]]:

@@ -1,5 +1,6 @@
 """Listing callback actions."""
 
+import asyncio
 import logging
 import re
 
@@ -40,7 +41,10 @@ async def handle(bot, event, data_str):
             source_text=pending_raw,
         )
         published_msg_id = listing["published_message_id"]
-        dest_peer = ab.db.to_peer_reference(ab.DEST_CHANNEL)
+        # F1: edit the channel the post actually went to.
+        dest_peer = ab.db.to_peer_reference(
+            listing.get("published_chat_id") or ab.get_dest_channel()
+        )
         if not (ab.user_client_ref and ab.user_client_ref.is_connected()):
             # Never claim success / drop the pending edit while the channel
             # post itself cannot be edited.
@@ -63,7 +67,35 @@ async def handle(bot, event, data_str):
                 actor_id=event.sender_id,
                 detail=f"msg {published_msg_id}",
             )
-            await event.answer("Edit applied to channel post!")
+            # F16: sync the forwarded copies too (stale + retry if a copy
+            # cannot be edited).
+            try:
+                import services.copy_sync as copy_sync
+
+                fresh = ab.db.get_listing_by_id(listing_id) or listing
+                sync = await copy_sync.propagate_edit_to_copies(
+                    fresh,
+                    updated_text,
+                    entities,
+                    [ab.user_client_ref, *list(ab.forward_clients_ref)],
+                    identity_of=ab.forwarder_identity,
+                    bot_client=bot,
+                    admin_user_id=ab.ADMIN_USER_ID,
+                )
+                if sync["stale"]:
+                    await event.answer(
+                        f"Edit applied; {sync['stale']} forwarded "
+                        f"cop{'y' if sync['stale'] == 1 else 'ies'} stale "
+                        f"(retry sent).",
+                        alert=True,
+                    )
+                else:
+                    await event.answer("Edit applied to channel post!")
+            except Exception:
+                logger.exception(
+                    "Edit propagation failed for listing #%s", listing_id
+                )
+                await event.answer("Edit applied to channel post!")
             try:
                 await event.delete()
             except Exception:
@@ -286,6 +318,35 @@ async def handle(bot, event, data_str):
         await ab._execute_sold(event, listing_id=int(sold_yes_match.group(1)))
         return True
 
+    sold_retry_match = re.match(r"^soldretry:(\d+)$", data_str)
+    if sold_retry_match:
+        # Idempotent resume: only the un-sent reply / un-deleted copies run.
+        await ab._execute_sold(
+            event, listing_id=int(sold_retry_match.group(1))
+        )
+        return True
+
+    edit_retry_match = re.match(r"^editretry:(\d+)$", data_str)
+    if edit_retry_match:
+        lid = int(edit_retry_match.group(1))
+        listing = ab.db.get_listing_by_id(lid)
+        if not listing or not listing.get("pending_copy_edit_text"):
+            await event.answer("No pending copy edit for this post.", alert=True)
+            return True
+        import services.copy_sync as copy_sync
+
+        sync = await copy_sync.retry_stale_copy_edits(
+            listing,
+            [ab.user_client_ref, *list(ab.forward_clients_ref)],
+            identity_of=ab.forwarder_identity,
+        )
+        await event.answer(
+            f"Copy edit: {sync['edited']}/{sync['total']} edited, "
+            f"{sync['stale']} still stale.",
+            alert=bool(sync["stale"]),
+        )
+        return True
+
     if data_str.startswith("sold_info:"):
         await event.answer("This post is already marked as SOLD.", alert=True)
         return True
@@ -425,7 +486,9 @@ async def handle(bot, event, data_str):
         except Exception:
             pass
 
-        post_number = await ab.db.run_async(ab.db.next_post_number)
+        post_number = await ab.db.run_async(
+            ab.db.reserve_post_number, listing_id
+        )
         republished_text, entities = ab.parser.build_ai_message(
             content_lines=content_lines,
             platform=platform_name,
@@ -519,34 +582,72 @@ async def handle(bot, event, data_str):
             await ab.publish_guard.throttle()
             published_msg_id = None
             extra_photo_ids = []
-            dest_peer = ab.db.to_peer_reference(ab.DEST_CHANNEL)
+            dest_chan = ab.get_dest_channel()
+            dest_peer = ab.db.to_peer_reference(dest_chan)
+            # F6: heartbeat the claim through FloodWait sleeps.
+            _hb = ab.publish_guard.publish_claim_heartbeat(listing_id)
+            await _hb.__aenter__()
             try:
                 # PHOTO-1: approve publishes WITH the photo(s) the admin
                 # just reviewed (caption post, or photo(s)+text past the
                 # caption limit); extra ids are stored + forwarded below.
+                async def _record_photo_ids(ids):
+                    # F27: persist overflow/album ids the moment they land.
+                    stored = await ab.db.run_async(
+                        ab.db.add_published_photo_message_ids,
+                        listing_id, ids,
+                    )
+                    import json as _json
+
+                    listing["published_photo_message_ids"] = _json.dumps(stored)
+
                 published_msg_id, extra_photo_ids = (
                     await ab.publish_guard.run_with_floodwait_retry(
                         lambda text=republished_text, ent=entities: photos.send_post_with_photos(
-                            ab.user_client_ref, dest_peer, text, ent, listing
+                            ab.user_client_ref, dest_peer, text, ent, listing,
+                            on_photo_ids=_record_photo_ids,
                         ),
                         f"approve send listing #{listing_id}",
                         max_total_sleep=ab.APPROVE_FLOODWAIT_BUDGET_SECONDS,
                     )
                 )
                 if extra_photo_ids:
-                    await ab.db.run_async(
-                        ab.db.set_published_photo_message_ids,
-                        listing_id,
-                        extra_photo_ids,
-                    )
+                    await _record_photo_ids(extra_photo_ids)
+            except asyncio.CancelledError:
+                await _hb.__aexit__(None, None, None)
+                raise
             except Exception as e:
                 logger.exception("Send failed for listing #%s via user_client: %s", listing_id, e)
                 # Ambiguous failure: the message may actually have landed even
                 # though the response was lost. Confirm against the channel
                 # before re-queueing — otherwise the worker republishes it.
-                confirmed_id = await ab.publish_guard.confirm_message_on_destination(
-                    ab.user_client_ref, dest_peer, republished_text
+                confirmed_id, scanned = (
+                    await ab.publish_guard.confirm_message_on_destination_checked(
+                        ab.user_client_ref, dest_peer, republished_text
+                    )
                 )
+                if not scanned:
+                    # F5: could not verify — keep the claim for stale-claim
+                    # recovery; never re-queue (duplicate) or fail it.
+                    await _hb.__aexit__(None, None, None)
+                    logger.warning(
+                        "Approve send for listing #%s unverifiable (%r); "
+                        "claim kept for recovery, NOT re-queued.",
+                        listing_id, e,
+                    )
+                    try:
+                        await event.client.send_message(
+                            ab.ADMIN_USER_ID,
+                            "⚠️ Publish outcome could not be verified — the "
+                            "post may already be live. It was NOT resent; "
+                            "automatic verification will finish it.",
+                            buttons=ab._home_keyboard(),
+                            parse_mode="markdown",
+                        )
+                    except Exception:
+                        pass
+                    await ab._advance_review(bot)
+                    return True
                 if confirmed_id is not None:
                     logger.warning(
                         "Approve send for listing #%s reported %r but the message "
@@ -559,8 +660,19 @@ async def handle(bot, event, data_str):
                     published_msg_id = confirmed_id
                 else:
                     # Provably not on the destination — release the claim and
-                    # re-queue for the worker.
-                    await ab.db.run_async(ab.db.release_publish_claim, listing_id, "approved")
+                    # re-queue for the worker. A FloodWait defers to
+                    # publish_retry_at without eating attempt budget (F29).
+                    await _hb.__aexit__(None, None, None)
+                    flood_seconds = getattr(e, "seconds", 0) or 0
+                    if flood_seconds and type(e).__name__ == "FloodWaitError":
+                        await ab.db.run_async(
+                            ab.db.defer_publish_floodwait,
+                            listing_id, flood_seconds,
+                        )
+                    else:
+                        await ab.db.run_async(
+                            ab.db.release_publish_claim, listing_id, "approved"
+                        )
                     ab.notify_approved()
                     await ab.db.run_async(
                         ab.db.record_audit,
@@ -580,6 +692,7 @@ async def handle(bot, event, data_str):
                         pass
                     return True
 
+            await _hb.__aexit__(None, None, None)
             # Message IS on the channel now — under no circumstance re-queue it.
             try:
                 await ab.db.run_async(
@@ -587,6 +700,7 @@ async def handle(bot, event, data_str):
                     listing_id=listing_id,
                     status="published",
                     published_message_id=published_msg_id,
+                    published_chat_id=dest_chan,
                     post_number=post_number,
                 )
                 await ab.db.run_async(
@@ -597,11 +711,11 @@ async def handle(bot, event, data_str):
                     detail=published_msg_id,
                 )
                 await ab.db.run_async(
-                    ab.db.queue_forwarding, listing_id, ab.DEST_CHANNEL, published_msg_id
+                    ab.db.queue_forwarding, listing_id, dest_chan, published_msg_id
                 )
                 for extra_id in extra_photo_ids:
                     await ab.db.run_async(
-                        ab.db.queue_forwarding, listing_id, ab.DEST_CHANNEL, extra_id
+                        ab.db.queue_forwarding, listing_id, dest_chan, extra_id
                     )
                 ab.notify_forward()
             except Exception as exc:
@@ -618,11 +732,11 @@ async def handle(bot, event, data_str):
                         post_number=post_number,
                     )
                     await ab.db.run_async(
-                        ab.db.queue_forwarding, listing_id, ab.DEST_CHANNEL, published_msg_id
+                        ab.db.queue_forwarding, listing_id, dest_chan, published_msg_id
                     )
                     for extra_id in extra_photo_ids:
                         await ab.db.run_async(
-                            ab.db.queue_forwarding, listing_id, ab.DEST_CHANNEL, extra_id
+                            ab.db.queue_forwarding, listing_id, dest_chan, extra_id
                         )
                     ab.notify_forward()
                 except Exception:
@@ -632,6 +746,7 @@ async def handle(bot, event, data_str):
                 confirmation = ab.texts.APPROVE_DONE.format(id=listing_id, post=post_number)
                 approved_view = dict(listing)
                 approved_view["published_message_id"] = published_msg_id
+                approved_view["published_chat_id"] = dest_chan
                 await event.client.send_message(
                     ab.ADMIN_USER_ID,
                     confirmation,

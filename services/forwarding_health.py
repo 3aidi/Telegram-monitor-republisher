@@ -12,20 +12,34 @@ restriction. This registry remembers, per account:
 - alert throttling, so a tripped breaker / empty pool DMs the admin once per
   episode instead of once per drain tick.
 
-State is in-process only: a restart re-probes each account once, and a still
-restricted account simply trips the breaker again on its first attempt.
+Cooldowns are ALSO persisted — on the forward_accounts row AND in
+``account_cooldowns``: a restart must not re-probe a PEER_FLOOD/FloodWait-
+restricted account the moment it boots (that first attempt is exactly what
+extends restrictions). Deadlines are restored from the DB on first use.
+
+Availability also requires the client to actually be connected (and not
+known-unauthorized): a disconnected account used to count as "healthy",
+so rows deferred against it forever instead of failing over / alerting.
 """
 
 import asyncio
+import logging
+import os
 import time
+from datetime import datetime, timedelta, timezone
 import weakref
 from typing import Dict, Optional, Tuple
+
+logger = logging.getLogger("monitor")
 
 import admin_bot
 
 
 class _AccountState:
-    __slots__ = ("client_ref", "cooldown_until", "reason", "lock", "lock_loop", "last_send_ts")
+    __slots__ = (
+        "client_ref", "cooldown_until", "reason", "lock", "lock_loop",
+        "last_send_ts", "authorized", "restored", "persisted_loaded",
+    )
 
     def __init__(self, client) -> None:
         try:
@@ -37,6 +51,10 @@ class _AccountState:
         self.lock: Optional[asyncio.Lock] = None
         self.lock_loop = None
         self.last_send_ts = 0.0
+        # None = not probed yet; False = known unauthorized/dead session.
+        self.authorized = None
+        self.restored = False
+        self.persisted_loaded = False
 
 
 class ForwardingHealth:
@@ -46,6 +64,7 @@ class ForwardingHealth:
         self._clock = clock
         self._states: Dict[Tuple[str, object], _AccountState] = {}
         self._alert_next: Dict[str, float] = {}
+        self._alert_attempt_next: Dict[str, float] = {}
         self._round_robin_cursor = 0
         self._round_robin_pool: list = []
 
@@ -68,24 +87,170 @@ class ForwardingHealth:
             self._states[key] = state
         return state
 
+    # -- persisted cooldown (F29) ------------------------------------------
+    def _load_persisted(self, client, state: _AccountState) -> None:
+        """Seed the in-memory deadline from the DB once per account.
+
+        Only identified accounts (stable session name) persist; anonymous
+        clients keep the old in-process behaviour. Any DB problem fails
+        open to the in-memory state — health checks must never crash the
+        drain.
+        """
+        if state.persisted_loaded:
+            return
+        state.persisted_loaded = True
+        identity = admin_bot.forwarder_identity(client)
+        if not identity:
+            return
+        try:
+            import storage.db as db
+
+            row = db.get_account_cooldown(identity)
+        except Exception:
+            logger.debug("Could not load persisted cooldown", exc_info=True)
+            return
+        if not row:
+            return
+        try:
+            until = datetime.fromisoformat(
+                str(row["cooldown_until"]).replace("Z", "+00:00")
+            )
+            if until.tzinfo is None:
+                until = until.replace(tzinfo=timezone.utc)
+        except (TypeError, ValueError):
+            return
+        remaining = (until - datetime.now(timezone.utc)).total_seconds()
+        if remaining > 0:
+            state.cooldown_until = max(
+                state.cooldown_until, self._clock() + remaining
+            )
+            state.reason = row.get("reason") or state.reason
+            logger.warning(
+                "Forwarder %s still in persisted %s cooldown for %.0fs "
+                "(survived restart)", identity, state.reason, remaining,
+            )
+        else:
+            try:
+                import storage.db as db
+
+                db.clear_account_cooldown(identity)
+            except Exception:
+                pass
+
+    def _persist(self, client, seconds: float, reason: str) -> None:
+        identity = admin_bot.forwarder_identity(client)
+        if not identity or seconds <= 0:
+            return
+        try:
+            import storage.db as db
+
+            until = datetime.now(timezone.utc) + timedelta(seconds=float(seconds))
+            db.set_account_cooldown(identity, until.isoformat(), reason)
+        except Exception:
+            logger.debug("Could not persist cooldown", exc_info=True)
+
     # -- breaker ----------------------------------------------------------
+    def _restore_persisted(self, client, state: _AccountState) -> None:
+        """Load a persisted cooldown once per account (restart survival)."""
+        if state.restored:
+            return
+        state.restored = True
+        identity = admin_bot.forwarder_identity(client)
+        if not identity:
+            return
+        try:
+            import storage.db as db
+
+            if db.DEFAULT_DB_PATH != ":memory:" and not os.path.exists(
+                db.DEFAULT_DB_PATH
+            ):
+                return
+            row = db.get_forward_account_by_session(identity)
+        except Exception:
+            return
+        if not row:
+            return
+        if (row.get("status") or "") in ("unauthorized", "dead", "rejected_main"):
+            state.authorized = False
+        raw = row.get("cooldown_until")
+        if not raw:
+            return
+        try:
+            until = datetime.fromisoformat(str(raw))
+            if until.tzinfo is None:
+                until = until.replace(tzinfo=timezone.utc)
+            remaining = (until - datetime.now(timezone.utc)).total_seconds()
+        except (ValueError, TypeError):
+            return
+        if remaining > 0:
+            state.cooldown_until = max(
+                state.cooldown_until, self._clock() + remaining
+            )
+            state.reason = row.get("status_reason") or "restricted (restored)"
+
+    def _persist_cooldown(self, client, seconds: float, reason: str) -> None:
+        identity = admin_bot.forwarder_identity(client)
+        if not identity:
+            return
+        try:
+            import storage.db as db
+            from datetime import timedelta
+
+            if db.DEFAULT_DB_PATH != ":memory:" and not os.path.exists(
+                db.DEFAULT_DB_PATH
+            ):
+                return
+            until = datetime.now(timezone.utc) + timedelta(
+                seconds=max(0.0, float(seconds))
+            )
+            db.set_forward_account_cooldown(
+                identity, until.isoformat(), reason=reason
+            )
+        except Exception:
+            pass
+
     def cooldown_remaining(self, client, now: Optional[float] = None) -> float:
-        state = self._states.get(self._key(client))
-        if state is None:
-            return 0.0
+        state = self._state(client)
+        self._restore_persisted(client, state)
+        self._load_persisted(client, state)
         return max(0.0, state.cooldown_until - (self._clock() if now is None else now))
 
+    def note_authorized(self, client, authorized: Optional[bool]) -> None:
+        self._state(client).authorized = authorized
+
+    def is_connected(self, client) -> bool:
+        try:
+            check = getattr(client, "is_connected", None)
+            return bool(check()) if callable(check) else True
+        except Exception:
+            return False
+
     def is_available(self, client) -> bool:
-        return self.cooldown_remaining(client) <= 0
+        """Usable right now: connected, not known-unauthorized, not cooling."""
+        if client is None or not self.is_connected(client):
+            return False
+        state = self._state(client)
+        self._restore_persisted(client, state)
+        self._load_persisted(client, state)
+        if state.authorized is False:
+            return False
+        return state.cooldown_until <= self._clock()
 
     def trip(self, client, seconds: float, reason: str) -> bool:
         """Open the breaker for ``seconds``. True only on the closed->open edge,
         so the caller alerts once per episode, not once per failed row."""
         state = self._state(client)
+        self._restore_persisted(client, state)
+        self._load_persisted(client, state)
         now = self._clock()
         was_available = state.cooldown_until <= now
         state.cooldown_until = max(state.cooldown_until, now + max(0.0, float(seconds)))
         state.reason = reason
+        state.restored = True
+        state.persisted_loaded = True
+        self._persist_cooldown(client, state.cooldown_until - now, reason)
+        if reason in ("peer_flood", "floodwait"):
+            self._persist(client, state.cooldown_until - now, reason)
         return was_available
 
     def reason(self, client) -> str:
@@ -139,17 +304,53 @@ class ForwardingHealth:
         return start
 
     # -- alert throttling ---------------------------------------------------
-    def should_alert(self, key: str, interval_seconds: float) -> bool:
+    # An alert counts as SENT only after the DM actually succeeds. The old
+    # should_alert() marked it sent up-front, so one failed DM swallowed the
+    # alert for the whole interval. Attempts still back off briefly so a
+    # broken bot chat is not hammered every drain tick.
+    def alert_due(self, key: str) -> bool:
         now = self._clock()
-        if now < self._alert_next.get(key, 0.0):
+        return (
+            now >= self._alert_next.get(key, 0.0)
+            and now >= self._alert_attempt_next.get(key, 0.0)
+        )
+
+    def note_alert_attempt(self, key: str, retry_seconds: float = 60.0) -> None:
+        self._alert_attempt_next[key] = self._clock() + max(
+            0.0, float(retry_seconds)
+        )
+
+    def mark_alert_sent(self, key: str, interval_seconds: float) -> None:
+        self._alert_next[key] = self._clock() + max(0.0, float(interval_seconds))
+        self._alert_attempt_next.pop(key, None)
+
+    def should_alert(self, key: str, interval_seconds: float) -> bool:
+        """Legacy peek+mark. Prefer alert_due/mark_alert_sent so a failed
+        send is retried instead of being recorded as delivered."""
+        if not self.alert_due(key):
             return False
-        self._alert_next[key] = now + max(0.0, float(interval_seconds))
+        self.mark_alert_sent(key, interval_seconds)
         return True
 
     def reset(self) -> None:
-        """Test hook: forget every cooldown, lock, cursor and alert throttle."""
+        """Test hook: forget every cooldown, lock, cursor and alert throttle.
+
+        Also clears the persisted deadlines for known identities, so a
+        reset really means "cooldown over" and cannot resurrect on the
+        next availability check.
+        """
+        identities = [k[1] for k in self._states if k[0] == "session"]
+        if identities:
+            try:
+                import storage.db as db
+
+                for identity in identities:
+                    db.clear_account_cooldown(str(identity))
+            except Exception:
+                pass
         self._states.clear()
         self._alert_next.clear()
+        self._alert_attempt_next.clear()
         self._round_robin_cursor = 0
         self._round_robin_pool = []
 

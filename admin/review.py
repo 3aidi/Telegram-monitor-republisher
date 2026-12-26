@@ -222,12 +222,20 @@ async def _execute_sold(
     listing_id: Optional[int] = None,
     post_number: Optional[int] = None,
 ) -> None:
-    """Mark a listing as sold:
-    1. Replies to the published message in DEST_CHANNEL with SOLD OUT.
-    2. Deletes the forwarded message from all destination groups/channels.
-    3. Cancels any pending forwardings.
-    4. Updates listing status to 'sold' in DB and writes audit log.
-    5. Confirms action to the admin.
+    """Mark a listing as sold — atomically claimed, idempotent, tracked.
+
+    1. Claim published -> sold in ONE atomic UPDATE (F17). A second tap
+       (or the retry button) resumes only outstanding work: an un-sent
+       main-channel reply and copies not yet confirmed deleted. Finished
+       steps are never repeated.
+    2. Reply SOLD in the main channel (state persisted before/after, so
+       a retry never posts it twice; a crash mid-send is reconciled by
+       scanning for the exact reply).
+    3. Cancel pending forwardings; delete forwarded copies with the
+       account that sent each (failover across the pool), recording the
+       outcome PER COPY (deleted / failed / unknown + attempts).
+    4. Report honestly: reply sent or not, deleted X of Y copies, and a
+       Retry button while any copy remains.
     """
     listing = None
     if listing_id is not None:
@@ -247,14 +255,6 @@ async def _execute_sold(
 
     actual_id = listing["id"]
     post_num = listing.get("post_number") or actual_id
-
-    if listing.get("status") == "sold":
-        msg = ab.texts.SOLD_ALREADY.format(post=post_num)
-        if hasattr(event, "answer"):
-            await event.answer("Already marked as SOLD", alert=True)
-        await event.reply(msg)
-        return
-
     published_msg_id = listing.get("published_message_id")
     if not published_msg_id:
         msg = ab.texts.SOLD_NOT_PUBLISHED.format(post=post_num)
@@ -263,94 +263,176 @@ async def _execute_sold(
         await event.reply(msg)
         return
 
-    # 1. Reply to published post in main channel (DEST_CHANNEL)
-    dest_channel = ab.get_dest_channel()
-    if dest_channel:
+    claimed = await ab.db.run_async(ab.db.claim_listing_sold, actual_id)
+    if not claimed:
+        # Already sold (double tap / retry / crash resume): re-read and
+        # finish only what is outstanding. Anything else is not sellable.
+        listing = ab.db.get_listing_by_id(actual_id) or listing
+        if listing.get("status") != "sold":
+            msg = ab.texts.SOLD_NOT_PUBLISHED.format(post=post_num)
+            if hasattr(event, "answer"):
+                await event.answer("Post not published yet", alert=True)
+            await event.reply(msg)
+            return
+    is_retry = not claimed
+
+    # 1. Reply to published post in main channel (once, tracked).
+    reply_state = listing.get("sold_reply_status")
+    reply_sent = reply_state == "sent"
+    # Reply in the post's OWN channel (F1), not today's main.
+    dest_channel = listing.get("published_chat_id") or ab.get_dest_channel()
+    sender = ab.user_client_ref if (
+        ab.user_client_ref and ab.user_client_ref.is_connected()
+    ) else (event.client if hasattr(event, "client") else None)
+    if not reply_sent and dest_channel and sender:
         dest_peer = ab.db.to_peer_reference(dest_channel)
-        sender = ab.user_client_ref if (ab.user_client_ref and ab.user_client_ref.is_connected()) else (
-            event.client if hasattr(event, "client") else None
-        )
-        if sender:
+        platform_val = listing.get("platform_name") or listing.get("game_name")
+        reply_text = ab.texts.format_sold_reply(post_num, platform_val)
+        if reply_state == "sending" and hasattr(sender, "get_messages"):
+            # A previous attempt crashed mid-send: reconcile before
+            # risking a duplicate reply.
             try:
-                import inspect
-                sig = inspect.signature(sender.send_message)
-                send_kwargs = {}
-                if "reply_to" in sig.parameters or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()):
-                    send_kwargs["reply_to"] = published_msg_id
-                platform_val = listing.get("platform_name") or listing.get("game_name")
-                reply_text = ab.texts.format_sold_reply(post_num, platform_val)
-                await sender.send_message(dest_peer, reply_text, **send_kwargs)
-                logger.info("Replied SOLD to post #%s (msg %s) in %s: %s", post_num, published_msg_id, dest_channel, reply_text)
-            except Exception as exc:
-                logger.warning("Could not send SOLD reply to %s msg %s: %s", dest_channel, published_msg_id, exc)
-
-    # 2. Cancel pending forwardings
-    await ab.db.run_async(ab.db.cancel_pending_forwardings_for_listing, actual_id)
-
-    # 3. Delete forwarded messages from destination groups. Each copy goes with
-    #    the SAME forwarder account that sent it (forwardings.forwarded_by):
-    #    a group member cannot delete another account's message, so deleting
-    #    everything with the first pool account left copies behind as soon as
-    #    the pool had more than one (DEST-ROUTE). Rows recorded before v15 have
-    #    no account and fall back to the first connected pool account.
-    fwds = await ab.db.run_async(ab.db.get_forwardings_for_listing, actual_id)
-    del_senders: List[TelegramClient] = []
-    for fc in list(ab.forward_clients_ref):
-        if fc and hasattr(fc, "is_connected") and fc.is_connected() and fc not in del_senders:
-            del_senders.append(fc)
-    if (
-        ab.forward_client_ref
-        and hasattr(ab.forward_client_ref, "is_connected")
-        and ab.forward_client_ref.is_connected()
-        and ab.forward_client_ref not in del_senders
-    ):
-        del_senders.append(ab.forward_client_ref)
-    if (
-        ab.user_client_ref
-        and hasattr(ab.user_client_ref, "is_connected")
-        and ab.user_client_ref.is_connected()
-        and ab.user_client_ref not in del_senders
-    ):
-        del_senders.append(ab.user_client_ref)
-    if hasattr(event, "client") and event.client and event.client not in del_senders:
-        del_senders.append(event.client)
-
-    deleted_count = 0
-    for f in fwds:
-        if f.get("status") != "forwarded":
-            continue
-        dest_chat = f.get("destination_chat_id")
-        dest_msg_id = f.get("destination_message_id")
-        if not dest_chat:
-            continue
-        row_sender = ab._forward_client_for_identity(f.get("forwarded_by"))
-        if row_sender is not None and not getattr(row_sender, "is_connected", lambda: False)():
-            row_sender = None
-        if row_sender is None:
-            row_sender = del_senders[0] if del_senders else None
-        if row_sender is None:
-            logger.warning(
-                "No forwarder account available to delete the copy in %s for sold post #%s (sent by %r)",
-                dest_chat,
-                post_num,
-                f.get("forwarded_by"),
-            )
-            continue
-        to_peer = ab.db.to_peer_reference(dest_chat)
-        if not dest_msg_id and hasattr(row_sender, "get_messages"):
-            try:
-                msgs = await row_sender.get_messages(to_peer, limit=25)
-                for m in msgs:
-                    fwd_header = getattr(m, "fwd_from", None)
-                    if fwd_header and getattr(fwd_header, "channel_post", None) == published_msg_id:
-                        dest_msg_id = getattr(m, "id", None)
+                msgs = await sender.get_messages(dest_peer, limit=25)
+                for msg_obj in msgs or []:
+                    reply_to = getattr(msg_obj, "reply_to_msg_id", None)
+                    if reply_to is None:
+                        reply_to = getattr(
+                            getattr(msg_obj, "reply_to", None),
+                            "reply_to_msg_id", None,
+                        )
+                    if (
+                        getattr(msg_obj, "text", None) == reply_text
+                        and reply_to == published_msg_id
+                    ):
+                        await ab.db.run_async(
+                            ab.db.set_sold_reply_state,
+                            actual_id, "sent", getattr(msg_obj, "id", None),
+                        )
+                        reply_sent = True
                         break
             except Exception:
-                pass
-        if dest_msg_id:
-            # The account that sent the copy goes first; if it cannot delete
-            # (not author / no rights), fail over across the rest of the pool.
-            candidates = [row_sender] + [c for c in del_senders if c is not row_sender]
+                logger.debug("Sold reply reconciliation scan failed",
+                             exc_info=True)
+        if not reply_sent:
+            await ab.db.run_async(
+                ab.db.set_sold_reply_state, actual_id, "sending"
+            )
+            try:
+                import inspect
+
+                sig = inspect.signature(sender.send_message)
+                send_kwargs = {}
+                if "reply_to" in sig.parameters or any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD
+                    for p in sig.parameters.values()
+                ):
+                    send_kwargs["reply_to"] = published_msg_id
+                sent = await sender.send_message(
+                    dest_peer, reply_text, **send_kwargs
+                )
+                await ab.db.run_async(
+                    ab.db.set_sold_reply_state,
+                    actual_id, "sent", getattr(sent, "id", None),
+                )
+                reply_sent = True
+                logger.info(
+                    "Replied SOLD to post #%s (msg %s) in %s: %s",
+                    post_num, published_msg_id, dest_channel, reply_text,
+                )
+            except Exception as exc:
+                await ab.db.run_async(
+                    ab.db.set_sold_reply_state,
+                    actual_id, "failed", None, str(exc),
+                )
+                logger.warning(
+                    "Could not send SOLD reply to %s msg %s: %s",
+                    dest_channel, published_msg_id, exc,
+                )
+
+    # 2. Cancel pending forwardings (in-flight rows get delete tracking).
+    cancelled = await ab.db.run_async(
+        ab.db.cancel_pending_forwardings_for_listing, actual_id
+    )
+
+    # 3. Delete forwarded copies, per-copy tracked. Each copy goes with
+    #    the SAME forwarder account that sent it (forwardings.forwarded_by)
+    #    first, failing over across the pool: a group member cannot delete
+    #    another account's message.
+    del_senders: List[TelegramClient] = []
+    for fc in list(ab.forward_clients_ref):
+        if fc and hasattr(fc, "is_connected") and fc.is_connected() \
+                and fc not in del_senders:
+            del_senders.append(fc)
+    for extra in (ab.forward_client_ref, ab.user_client_ref,
+                  getattr(event, "client", None)):
+        if extra and extra not in del_senders and (
+            not hasattr(extra, "is_connected") or extra.is_connected()
+        ):
+            del_senders.append(extra)
+
+    async def _delete_pass() -> None:
+        fwds = await ab.db.run_async(
+            ab.db.get_forwardings_for_listing, actual_id
+        )
+        for f in fwds:
+            if f.get("status") != "forwarded":
+                continue
+            if f.get("delete_status") == "deleted":
+                continue
+            dest_chat = f.get("destination_chat_id")
+            dest_msg_id = f.get("destination_message_id")
+            if not dest_chat:
+                await ab.db.run_async(
+                    ab.db.mark_forwarding_delete_result,
+                    f["id"], "unknown", "destination chat unknown",
+                )
+                continue
+            row_sender = ab._forward_client_for_identity(f.get("forwarded_by"))
+            if row_sender is not None and not getattr(
+                row_sender, "is_connected", lambda: False
+            )():
+                row_sender = None
+            if row_sender is None:
+                row_sender = del_senders[0] if del_senders else None
+            if row_sender is None:
+                await ab.db.run_async(
+                    ab.db.mark_forwarding_delete_result,
+                    f["id"], "failed", "no connected account available",
+                )
+                logger.warning(
+                    "No account available to delete the copy in %s for "
+                    "sold post #%s (sent by %r)",
+                    dest_chat, post_num, f.get("forwarded_by"),
+                )
+                continue
+            to_peer = ab.db.to_peer_reference(dest_chat)
+            if not dest_msg_id and hasattr(row_sender, "get_messages"):
+                # F10/F26: match origin channel + post id, deeper scan —
+                # never delete another channel's forward sharing the id.
+                try:
+                    from pipeline.publish import _confirm_forward_checked
+
+                    found_id, _scanned = await _confirm_forward_checked(
+                        row_sender, to_peer, published_msg_id,
+                        expected_source=(
+                            f.get("published_chat_id")
+                            or listing.get("published_chat_id")
+                        ),
+                        since=f.get("created_at"),
+                    )
+                    dest_msg_id = found_id
+                except Exception:
+                    pass
+            if not dest_msg_id:
+                await ab.db.run_async(
+                    ab.db.mark_forwarding_delete_result,
+                    f["id"], "unknown",
+                    "copy message id unknown and not found in scan",
+                )
+                continue
+            candidates = [row_sender] + [
+                c for c in del_senders if c is not row_sender
+            ]
             deleted_this = False
             last_del_err = None
             for cand in candidates:
@@ -363,48 +445,168 @@ async def _execute_sold(
                         if isinstance(res, (list, tuple)) and res
                         else getattr(res, "pts_count", None)
                     )
-                    if pts_count == 0 and len(candidates) > 1:
+                    if pts_count == 0:
+                        # Telegram confirmed nothing was deleted (not the
+                        # author / no rights): NOT a success, fail over.
+                        last_del_err = RuntimeError(
+                            "delete confirmed 0 messages removed"
+                        )
                         continue
-                    deleted_count += 1
                     deleted_this = True
-                    logger.info("Deleted forwarded msg %s from %s for sold post #%s", dest_msg_id, dest_chat, post_num)
                     break
                 except Exception as del_err:
                     last_del_err = del_err
-            if not deleted_this and last_del_err is not None:
-                logger.warning("Could not delete forwarded msg %s from %s: %s", dest_msg_id, dest_chat, last_del_err)
+            if deleted_this:
+                await ab.db.run_async(
+                    ab.db.mark_forwarding_delete_result,
+                    f["id"], "deleted", None,
+                )
+                logger.info(
+                    "Deleted forwarded msg %s from %s for sold post #%s",
+                    dest_msg_id, dest_chat, post_num,
+                )
+            else:
+                await ab.db.run_async(
+                    ab.db.mark_forwarding_delete_result,
+                    f["id"], "failed",
+                    str(last_del_err) if last_del_err
+                    else "no account could delete this copy",
+                )
+                logger.warning(
+                    "Could not delete forwarded msg %s from %s: %s",
+                    dest_msg_id, dest_chat, last_del_err,
+                )
 
-    # 4. Mark listing as sold in DB & audit log
-    await ab.db.run_async(ab.db.mark_listing_sold, actual_id)
+    await _delete_pass()
+    # A forward that was in flight when Sold claimed may have landed
+    # during the first pass; one more pass owns those copies too.
+    fwds_after = await ab.db.run_async(
+        ab.db.get_forwardings_for_listing, actual_id
+    )
+    if any(
+        f.get("status") == "forwarded"
+        and f.get("delete_status") != "deleted"
+        and (f.get("delete_attempts") or 0) == 0
+        for f in fwds_after
+    ):
+        await _delete_pass()
+        fwds_after = await ab.db.run_async(
+            ab.db.get_forwardings_for_listing, actual_id
+        )
+
+    copies = [f for f in fwds_after if f.get("status") == "forwarded"]
+    deleted_count = sum(
+        1 for f in copies if f.get("delete_status") == "deleted"
+    )
+    failed_count = len(copies) - deleted_count
+
+    # 4. Audit with honest counts.
     await ab.db.run_async(
         ab.db.record_audit,
-        "sold",
+        "sold_retry" if is_retry else "sold",
         actual_id,
         actor_id=event.sender_id,
-        detail=f"post #{post_num} marked sold (deleted from {deleted_count} destinations)",
+        detail=(
+            f"post #{post_num} marked sold (reply "
+            f"{'sent' if reply_sent else 'NOT sent'}, deleted "
+            f"{deleted_count}/{len(copies)} copies, "
+            f"{failed_count} remaining, {cancelled} pending cancelled)"
+        ),
     )
 
-    # 5. Admin confirmation
-    done_text = ab.texts.SOLD_DONE.format(post=post_num, deleted=deleted_count)
+    # 5. Honest admin confirmation + retry button while work remains.
+    lines = [f"🔴 Post #{post_num} marked as SOLD."]
+    lines.append(
+        "• Replied in main channel" if reply_sent
+        else "• ⚠️ Main-channel reply NOT sent (retry below)"
+    )
+    lines.append(
+        f"• Deleted {deleted_count}/{len(copies)} forwarded copies"
+    )
+    if cancelled:
+        lines.append(f"• Cancelled {cancelled} pending forward(s)")
+    if failed_count:
+        lines.append(
+            f"• ⚠️ {failed_count} cop"
+            f"{'y' if failed_count == 1 else 'ies'} still in destination "
+            f"chats"
+        )
+    done_text = "\n".join(lines)
+    buttons = None
+    if failed_count or not reply_sent:
+        buttons = [[
+            Button.inline(
+                "Retry Sold cleanup", data=f"soldretry:{actual_id}",
+                style="danger",
+            )
+        ]]
     if hasattr(event, "answer"):
         try:
             await event.answer("🔴 Marked as SOLD", alert=False)
         except Exception:
             pass
     try:
-        await event.reply(done_text, parse_mode="markdown")
+        if buttons:
+            await event.reply(done_text, parse_mode="markdown", buttons=buttons)
+        else:
+            await event.reply(done_text, parse_mode="markdown")
     except Exception:
-        await event.client.send_message(ab.ADMIN_USER_ID, done_text, parse_mode="markdown")
+        await event.client.send_message(
+            ab.ADMIN_USER_ID, done_text, parse_mode="markdown",
+            buttons=buttons,
+        )
 
 
-async def _activate_authenticated_forwarder(bot: TelegramClient) -> Optional[str]:
-    """Save newly authenticated forwarder, register listeners/pool, and start auto-join."""
+
+async def _activate_authenticated_forwarder(
+    bot: TelegramClient, generation: Optional[int] = None
+) -> Optional[str]:
+    """Save newly authenticated forwarder, register listeners/pool, and start auto-join.
+
+    Refuses unauthorized sessions and the main account itself; a re-added
+    account replaces its previous session in the pool instead of doubling.
+    """
     import services.forwarders_manager as fwd_mgr
 
-    acct = await fwd_mgr.save_and_activate_account(ab.ADMIN_USER_ID)
+    main_user_id = None
+    if ab.user_client_ref is not None:
+        try:
+            main_me = await ab.user_client_ref.get_me()
+            main_user_id = getattr(main_me, "id", None)
+        except Exception:
+            main_user_id = None
+    acct = await fwd_mgr.save_and_activate_account(
+        ab.ADMIN_USER_ID, generation=generation, main_user_id=main_user_id
+    )
     if not acct:
         return None
+    if acct.get("error"):
+        reason = {
+            "main_account": "That is the **main account** — it cannot also "
+                            "be a forwarder (its isolation is the point). "
+                            "The duplicate session was logged out.",
+            "not_authorized": "That session is **not authorized** — "
+                              "nothing was added. Try the login again.",
+        }.get(acct["error"], f"Could not add account: {acct['error']}")
+        try:
+            await bot.send_message(ab.ADMIN_USER_ID, f"⚠️ {reason}",
+                                   parse_mode="markdown")
+        except Exception:
+            pass
+        return None
     new_cl = acct["client"]
+    previous_session = acct.get("previous_session_name")
+    if previous_session:
+        for cl in list(ab.forward_clients_ref):
+            if ab.forwarder_identity(cl) == previous_session:
+                ab.remove_forward_client(cl)
+                main_mod = ab._get_main_module()
+                pool = getattr(main_mod, "forward_clients_pool", None)
+                if pool is not None and cl in pool:
+                    pool.remove(cl)
+                await fwd_mgr.remove_forward_account_session(
+                    cl, previous_session
+                )
     ab.add_forward_client(new_cl)
     main_mod = ab._get_main_module()
     if hasattr(main_mod, "forward_clients_pool") and new_cl not in main_mod.forward_clients_pool:

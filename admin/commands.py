@@ -162,17 +162,28 @@ def register(bot, check_admin):
     async def handle_sync_destinations(event):
         if not await check_admin(event):
             return
-        cl = ab.forward_client_ref if (ab.forward_client_ref and ab.forward_client_ref.is_connected()) else ab.user_client_ref
-        if not cl or not cl.is_connected():
+        # Forwarders ONLY. Sync registers writable groups as destinations
+        # and LEAVES unwritable ones — running it on the main account
+        # could make main leave its own groups and turn every group it
+        # can write in into a destination.
+        connected = [
+            fc for fc in ab.forward_clients_ref
+            if fc and hasattr(fc, "is_connected") and fc.is_connected()
+            and fc is not ab.user_client_ref
+        ]
+        if not connected:
             await event.reply(
-                ab.texts.SYNC_NO_CLIENT,
+                "⚠️ Cannot sync: no forwarder account is connected. "
+                "The main account is never used for destination sync.",
                 buttons=ab._home_keyboard(),
             )
             return
         status_msg = await event.reply(ab.texts.SYNC_SCANNING)
         main_mod = ab._get_main_module()
         try:
-            added = await main_mod.sync_destinations_from_forward_client(cl, bot)
+            added = 0
+            for cl in connected:
+                added += await main_mod.sync_destinations_from_forward_client(cl, bot)
             if added:
                 await status_msg.edit(
                     ab.texts.SYNC_ADDED.format(n=added),

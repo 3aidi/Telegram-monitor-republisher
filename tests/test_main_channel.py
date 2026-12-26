@@ -77,6 +77,29 @@ class MainChannelConfigTests(unittest.TestCase):
         self.assertIn(b"mainchan:view", datas)
         self.assertIn(b"menu:headers", datas)
 
+
+    def _publisher_that_can_post(self):
+        """Fake publishing account: connected, resolves, may post (F18 precheck)."""
+        import types as _t
+
+        class _Publisher:
+            def is_connected(self):
+                return True
+
+            async def get_entity(self, target):
+                return _t.SimpleNamespace(
+                    id=987654321, username="fresh_signals", title="Fresh",
+                    broadcast=True, creator=True, admin_rights=None,
+                    default_banned_rights=None, left=False,
+                )
+
+            async def get_permissions(self, entity, user):
+                return _t.SimpleNamespace(
+                    is_creator=True, is_admin=True, post_messages=True
+                )
+
+        return _Publisher()
+
     def test_run_set_main_channel_flow_with_username(self):
         """_run_set_main_channel_flow sets channel and replies with confirmation."""
         class FakeEvent:
@@ -87,7 +110,11 @@ class MainChannelConfigTests(unittest.TestCase):
                 self.replies.append({"text": text, "buttons": buttons})
 
         ev = FakeEvent(self.admin_bot.ADMIN_USER_ID)
-        asyncio.run(self.admin_bot._run_set_main_channel_flow(ev, "@fresh_signals"))
+        self.admin_bot.set_user_client(self._publisher_that_can_post())
+        try:
+            asyncio.run(self.admin_bot._run_set_main_channel_flow(ev, "@fresh_signals"))
+        finally:
+            self.admin_bot.set_user_client(None)
         self.assertEqual(self.admin_bot.DEST_CHANNEL, "@fresh_signals")
         self.assertEqual(len(ev.replies), 1)
         self.assertIn("Main Channel Updated", ev.replies[0]["text"])
@@ -108,7 +135,11 @@ class MainChannelConfigTests(unittest.TestCase):
                 self.replies.append({"text": text, "buttons": buttons})
 
         ev = FakeEvent(self.admin_bot.ADMIN_USER_ID)
-        asyncio.run(self.admin_bot._run_set_main_channel_flow(ev, fwd=FakeFwd()))
+        self.admin_bot.set_user_client(self._publisher_that_can_post())
+        try:
+            asyncio.run(self.admin_bot._run_set_main_channel_flow(ev, fwd=FakeFwd()))
+        finally:
+            self.admin_bot.set_user_client(None)
         self.assertEqual(self.admin_bot.DEST_CHANNEL, "-1000987654321")
         self.assertEqual(len(ev.replies), 1)
         self.assertIn("Main Channel Updated", ev.replies[0]["text"])
@@ -349,7 +380,7 @@ class MainChannelConfigTests(unittest.TestCase):
             asyncio.run(admin_bot._execute_sold(ev, post_number=post_num))
             self.assertEqual([d["ids"] for d in sender_a.deleted], [[901]])
             self.assertEqual([d["ids"] for d in sender_b.deleted], [[902]])
-            self.assertTrue(any("Deleted from 2 destination chat(s)" in r for r in ev.replies))
+            self.assertTrue(any("Deleted 2/2 forwarded copies" in r for r in ev.replies))
         finally:
             admin_bot.DEST_CHANNEL = old_dest
             admin_bot.set_user_client(None)

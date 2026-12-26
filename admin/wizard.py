@@ -312,42 +312,87 @@ def register(bot, check_admin):
                 )
                 return
 
-            await ab.db.run_async(ab.db.set_destination_invite_link, did, text.strip())
+            # Bind the link to THIS destination (F29): verify which chat
+            # it opens before saving. A link to a different group is
+            # rejected outright; an unverifiable one is saved bound to
+            # this row and re-verified at join time (mismatch = refused
+            # + cleared there). The full link never enters the audit log.
+            dest_row = ab.db.get_destination_by_id(did) or {}
+            dest_chat_id = str(dest_row.get("chat_id") or "")
+            bound_peer_id = None
+            verified = False
+            from telethon.tl.functions.messages import CheckChatInviteRequest
+            from telethon.tl.types import ChatInviteAlready
+
+            check_clients = [
+                c for c in [*ab.forward_clients_ref, ab.user_client_ref]
+                if c and hasattr(c, "is_connected") and c.is_connected()
+            ]
+            for cl in check_clients:
+                try:
+                    check = await cl(CheckChatInviteRequest(inv_hash))
+                except Exception:
+                    continue
+                if isinstance(check, ChatInviteAlready):
+                    peer_id = ab.db.normalize_peer_id(check.chat)
+                    if not fwd_mgr._invite_peer_matches(
+                        dest_chat_id, peer_id, check.chat
+                    ):
+                        await event.reply(
+                            "⚠️ **Invite link rejected:** it opens a "
+                            "different chat than this destination. Send "
+                            "the invite link for this group.",
+                            parse_mode="markdown",
+                        )
+                        return
+                    bound_peer_id = peer_id
+                    verified = True
+                break
+
+            await ab.db.run_async(
+                ab.db.set_destination_invite_link,
+                did, text.strip(),
+                bound_peer_id=bound_peer_id, verified=verified,
+            )
             await ab.db.run_async(
                 ab.db.record_audit,
                 "destination_link_updated",
                 None,
                 actor_id=ab.ADMIN_USER_ID,
-                detail=f"id={did} link={text.strip()}",
+                # Never put the invite link itself in the audit log.
+                detail=f"id={did} invite link updated (bound, "
+                       f"verified={verified})",
             )
 
-            # Auto-join connected forwarders immediately using this link
-            join_report = []
-            for fc in ab.forward_clients_ref:
-                if fc and hasattr(fc, "is_connected") and fc.is_connected():
-                    try:
-                        me = await fc.get_me()
-                        acct_label = f"@{me.username}" if getattr(me, "username", None) else (getattr(me, "phone", "") or "forwarder")
-                        from telethon.tl.functions.messages import ImportChatInviteRequest
-                        from telethon.errors import UserAlreadyParticipantError
-                        try:
-                            await fc(ImportChatInviteRequest(inv_hash))
-                            join_report.append(f"• **{acct_label}**: 🟢 Joined successfully!")
-                        except UserAlreadyParticipantError:
-                            join_report.append(f"• **{acct_label}**: ℹ️ Already a member.")
-                        except Exception as j_err:
-                            join_report.append(f"• **{acct_label}**: 🔴 Could not join ({j_err})")
-                    except Exception:
-                        pass
-
-            report_suffix = ""
-            if join_report:
-                report_suffix = "\n\n**Forwarders Status:**\n" + "\n".join(join_report)
-
+            # Join through the classified engine: verified membership,
+            # wrong-chat rejection, pending != joined, restriction stops.
+            # The bound invite is re-verified by that join (expected peer);
+            # a wrong-chat outcome clears the stored link.
+            dest_row = ab.db.get_destination_by_id(did) or {
+                "id": did, "chat_id": dest_chat_id, "title": dest_name,
+            }
+            dest_row = dict(dest_row, invite_link=text.strip())
+            outcomes = await fwd_mgr.join_destination_for_all_accounts(
+                dest_row, list(ab.forward_clients_ref),
+                user_client=ab.user_client_ref,
+            )
+            details = [d for o in outcomes for _t, d in o.get("details", [])]
+            if any("wrong_chat" in str(d) for d in details):
+                await ab.db.run_async(ab.db.clear_destination_invite_link, did)
+                verified = False
+            elif not verified and any(o.get("joined") for o in outcomes):
+                await ab.db.run_async(
+                    ab.db.set_destination_invite_link,
+                    did, text.strip(),
+                    bound_peer_id=dest_row.get("peer_id") or bound_peer_id,
+                    verified=True,
+                )
+                verified = True
             await event.reply(
-                f"✅ **Invite Link Saved for {dest_name}!**\n\n"
-                f"• Link: `{text.strip()}`"
-                f"{report_suffix}",
+                f"✅ **Invite Link Saved for {dest_name}!**\n"
+                f"• Bound to this destination"
+                f"{' (verified)' if verified else ' (verified at join)'}\n\n"
+                f"{fwd_mgr.format_join_report(outcomes)}",
                 parse_mode="markdown",
             )
             refreshed = ab.db.get_destination_by_id(did, with_health=True)
@@ -416,6 +461,11 @@ def register(bot, check_admin):
                     buttons=ab._home_keyboard(),
                     parse_mode="markdown",
                 )
+            else:
+                await wait_msg.edit(
+                    "❌ Account was not added (see the message above).",
+                    buttons=ab._home_keyboard(),
+                )
             return
 
         if state["step"] == "add_fwd_password":
@@ -436,6 +486,11 @@ def register(bot, check_admin):
                     f"✅ Added forwarder: **{disp}**",
                     buttons=ab._home_keyboard(),
                     parse_mode="markdown",
+                )
+            else:
+                await wait_msg.edit(
+                    "❌ Account was not added (see the message above).",
+                    buttons=ab._home_keyboard(),
                 )
             return
 

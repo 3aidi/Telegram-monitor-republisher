@@ -10,6 +10,57 @@ import admin_bot as ab
 
 logger = logging.getLogger("admin_bot")
 
+
+def _is_main_or_source(dest) -> bool:
+    """True when this destination row is the main channel or a source (F11).
+
+    Deleting such a row must never make accounts leave the chat: the main
+    account leaving its own channel / a monitored source would break the
+    bot. The row itself is still deleted (cleanup).
+    """
+    if not dest:
+        return False
+    if ab.db.destination_matches_ref(dest, ab.get_dest_channel()):
+        return True
+    try:
+        for sup in ab.db.list_suppliers(active_only=False):
+            if dest.get("peer_id") is not None and sup.get("channel_id") is not None:
+                if ab.db.normalize_channel_id(sup["channel_id"]) == dest["peer_id"]:
+                    return True
+            sup_user = (sup.get("channel_username") or "").lstrip("@").lower()
+            if dest.get("username") and sup_user == dest["username"]:
+                return True
+            if str(dest.get("chat_id") or "").lower() in (
+                sup_user, f"@{sup_user}", str(sup.get("channel_id") or ""),
+            ):
+                return True
+    except Exception:
+        logger.exception("Could not check destination against sources")
+    return False
+
+
+async def _leave_as_forwarders(dest) -> bool:
+    """Forward accounts leave the group; the main account never does (F11)."""
+    if _is_main_or_source(dest):
+        logger.warning(
+            "Destination %s is the main/source channel; deleting the row "
+            "without leaving the chat.", dest.get("chat_id"),
+        )
+        return False
+    chat_ref = (
+        str(dest["peer_id"]) if dest.get("peer_id") is not None
+        else dest.get("chat_id")
+    )
+    left = False
+    seen_clients = set()
+    for cl in [*list(ab.forward_clients_ref or []), ab.forward_client_ref]:
+        if cl is not None and id(cl) not in seen_clients:
+            seen_clients.add(id(cl))
+            if hasattr(cl, "is_connected") and cl.is_connected():
+                if await ab.leave_destination_chat(cl, chat_ref):
+                    left = True
+    return left
+
 async def handle(bot, event, data_str):
     # ---- Destinations submenu ------------------------------------------
     dest_match = re.match(r"^dest:(\d+)$", data_str)
@@ -29,7 +80,34 @@ async def handle(bot, event, data_str):
         if not d:
             await event.answer(ab.texts.DEST_NOT_FOUND, alert=True)
             return True
-        await ab.db.run_async(ab.db.set_destination_active, did, not d["active"])
+        resuming = not d["active"]
+        queued_before = await ab.db.run_async(
+            ab.db.count_pending_forwardings, did
+        )
+        updated = await ab.db.run_async(
+            ab.db.set_destination_active, did, resuming
+        )
+        if not updated:
+            await event.answer(
+                "Cannot resume: this chat is the main/source channel.",
+                alert=True,
+            )
+            return True
+        queued_after = await ab.db.run_async(
+            ab.db.count_pending_forwardings, did
+        )
+        # F21: tell the admin exactly what happens to the backlog.
+        if resuming:
+            skipped = max(0, queued_before - queued_after)
+            note = f"Resumed — {queued_after} queued post(s) will deliver"
+            if skipped:
+                note += f", {skipped} stale one(s) skipped"
+            await event.answer(note)
+        else:
+            await event.answer(
+                f"Paused — {queued_before} queued post(s) will wait "
+                "(stale ones expire instead of delivering late)"
+            )
         await ab.db.run_async(
             ab.db.record_audit,
             "destination_toggle",
@@ -97,23 +175,15 @@ async def handle(bot, event, data_str):
             return True
         await event.answer("🔄 Syncing forwarders for this group...", alert=True)
         import services.forwarders_manager as fwd_mgr
-        sync_results = []
-        for fc in ab.forward_clients_ref:
-            if fc and hasattr(fc, "is_connected") and fc.is_connected():
-                res = await fwd_mgr.auto_join_destinations_for_client(
-                    fc,
-                    user_client=ab.user_client_ref,
-                    destinations=[d],
-                )
-                me = await fc.get_me()
-                acct = f"@{me.username}" if getattr(me, "username", None) else (getattr(me, "phone", "") or "forwarder")
-                if res["joined"] > 0:
-                    sync_results.append(f"• **{acct}**: 🟢 Joined successfully")
-                elif res["already_member"] > 0:
-                    sync_results.append(f"• **{acct}**: ℹ️ Already a member")
-                else:
-                    sync_results.append(f"• **{acct}**: 🔴 Failed / Private (needs invite link)")
-        summary = f"📋 **Sync Result for {label}:**\n\n" + "\n".join(sync_results)
+        # Sequential per account through the classified engine; the report
+        # distinguishes joined / already / pending / cooling down / failed.
+        outcomes = await fwd_mgr.join_destination_for_all_accounts(
+            d, list(ab.forward_clients_ref), user_client=ab.user_client_ref
+        )
+        summary = (
+            f"📋 **Sync Result for {label}:**\n\n"
+            + fwd_mgr.format_join_report(outcomes)
+        )
         await ab._message_edit_in_place(
             event,
             summary,
@@ -149,13 +219,7 @@ async def handle(bot, event, data_str):
         if not d:
             await event.answer(ab.texts.DEST_NOT_FOUND, alert=True)
             return True
-        chat_ref = d.get("chat_id")
-        seen_clients = set()
-        for cl in [*list(ab.forward_clients_ref or []), ab.forward_client_ref, ab.user_client_ref]:
-            if cl is not None and id(cl) not in seen_clients:
-                seen_clients.add(id(cl))
-                if hasattr(cl, "is_connected") and cl.is_connected():
-                    await ab.leave_destination_chat(cl, chat_ref)
+        await _leave_as_forwarders(d)
         await ab.db.run_async(ab.db.delete_destination, did)
         await ab.db.run_async(
             ab.db.record_audit,
@@ -204,14 +268,7 @@ async def handle(bot, event, data_str):
         left_count = 0
         for d in dead:
             chat_ref = d.get("chat_id")
-            left = False
-            seen_clients = set()
-            for cl in [*list(ab.forward_clients_ref or []), ab.forward_client_ref, ab.user_client_ref]:
-                if cl is not None and id(cl) not in seen_clients:
-                    seen_clients.add(id(cl))
-                    if hasattr(cl, "is_connected") and cl.is_connected():
-                        if await ab.leave_destination_chat(cl, chat_ref):
-                            left = True
+            left = await _leave_as_forwarders(d)
             if left:
                 left_count += 1
             await ab.db.run_async(ab.db.delete_destination, d["id"])
@@ -289,10 +346,18 @@ async def handle(bot, event, data_str):
             actor_id=ab.ADMIN_USER_ID,
             detail=f"{raw} (unverified) -> {raw}",
         )
+        import services.forwarders_manager as fwd_mgr
+
+        outcomes = await fwd_mgr.join_destination_for_all_accounts(
+            {"id": did, "chat_id": raw, "title": raw},
+            list(ab.forward_clients_ref), user_client=ab.user_client_ref,
+        )
         await ab._message_delete_send(
             event,
-            ab.texts.DEST_ADDED_UNVERIFIED.format(name=ab._destination_markup(raw)),
+            ab.texts.DEST_ADDED_UNVERIFIED.format(name=ab._destination_markup(raw))
+            + f"\n\n{fwd_mgr.format_join_report(outcomes)}",
             buttons=ab._home_button_row(),
+            parse_mode="markdown",
         )
         return True
 

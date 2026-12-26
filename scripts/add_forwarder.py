@@ -143,7 +143,13 @@ async def main():
         else:
             await login_via_qr(client, session_name)
 
+        if not await client.is_user_authorized():
+            print("❌ Session is not authorized — account not added.")
+            return
         me = await client.get_me()
+        if me is None or not getattr(me, "id", None):
+            print("❌ Could not verify account identity — not added.")
+            return
         username = getattr(me, "username", None)
         first_name = getattr(me, "first_name", "") or ""
         last_name = getattr(me, "last_name", "") or ""
@@ -156,6 +162,8 @@ async def main():
             username=username,
             display_name=display_name,
             active=True,
+            user_id=int(me.id),
+            status="ok",
         )
 
         print("\n" + "=" * 45)

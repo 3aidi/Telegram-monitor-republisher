@@ -113,6 +113,27 @@ if BaseSettings is not None:
         forward_peer_flood_cooldown_seconds: int = Field(
             default=21600, alias="FORWARD_PEER_FLOOD_COOLDOWN_SECONDS"
         )
+        destination_pending_max_age_hours: float = Field(
+            default=12.0, alias="DESTINATION_PENDING_MAX_AGE_HOURS"
+        )
+        forward_reconcile_interval_seconds: float = Field(
+            default=60.0, alias="FORWARD_RECONCILE_INTERVAL_SECONDS"
+        )
+        forward_stale_claim_grace_seconds: int = Field(
+            default=300, alias="FORWARD_STALE_CLAIM_GRACE_SECONDS"
+        )
+        forward_max_deferrals: int = Field(
+            default=100, alias="FORWARD_MAX_DEFERRALS"
+        )
+        publish_confirm_scan_limit: int = Field(
+            default=100, alias="PUBLISH_CONFIRM_SCAN_LIMIT"
+        )
+        forward_confirm_scan_limit: int = Field(
+            default=100, alias="FORWARD_CONFIRM_SCAN_LIMIT"
+        )
+        publish_claim_heartbeat_seconds: float = Field(
+            default=30.0, alias="PUBLISH_CLAIM_HEARTBEAT_SECONDS"
+        )
         approved_publish_max_attempts: int = Field(
             default=5, alias="APPROVED_PUBLISH_MAX_ATTEMPTS"
         )
