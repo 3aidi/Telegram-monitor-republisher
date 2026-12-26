@@ -53,7 +53,12 @@ async def _handle_shared_peer(event, shared: dict) -> None:
     Always restores the normal reply keyboard in the reply."""
     purpose = shared["purpose"]
     title = shared["title"] or shared["username"] or str(shared["raw_id"])
-    marked = ab.db.normalize_channel_id(shared["raw_id"])
+    # Channels/supergroups take the -100 marked form; a basic group
+    # (RequestedPeerChat) is marked as plain -chat_id, matching event.chat_id.
+    if shared.get("is_channel"):
+        marked = ab.db.normalize_channel_id(shared["raw_id"])
+    else:
+        marked = -abs(int(shared["raw_id"]))
 
     if purpose == "source":
         existing = [
