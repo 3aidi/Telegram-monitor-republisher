@@ -2,7 +2,7 @@
 
 Reply-keyboard buttons using Telethon raw InputButtonTypeRequestPeer:
 Telegram lists the admin's own channels/groups; tapping one shares it
-back as a MessageActionRequestedPeer service message. For destinations
+back to the bot as a MessageActionRequestedPeerSentMe service message. For destinations
 the picker asks for bot administrator rights (post/edit/delete) so the
 bot becomes admin on pick. Manual typing stays available in the same
 wizard step; if the picker cannot be sent, callers fall back to the
@@ -107,7 +107,7 @@ def picker_keyboard(purpose: str, admin_rights: bool = True) -> ReplyKeyboardMar
 
 
 def parse_shared_peer(action) -> Optional[dict]:
-    """MessageActionRequestedPeer -> {purpose, chat_id, title, username, is_channel}."""
+    """RequestedPeerSentMe action -> {purpose, raw_id, title, username, is_channel}."""
     purpose = purpose_for_button(getattr(action, "button_id", None))
     peers = getattr(action, "peers", None) or []
     if not purpose or not peers:
