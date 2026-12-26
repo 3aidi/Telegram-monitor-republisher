@@ -220,6 +220,8 @@ async def handle_joined_destination_group(
     primary_client: TelegramClient,
     chat: Any,
     bot_client: Optional[TelegramClient] = None,
+    *,
+    force: bool = False,
 ) -> bool:
     """When any forward account joins a group:
     1. Try joining the group from all other connected forward accounts in the pool.
@@ -228,6 +230,8 @@ async def handle_joined_destination_group(
     4. If no account can write, leave the group.
     """
     if not is_group_chat(chat):
+        return False
+    if not force and not db.auto_discover_enabled():
         return False
 
     # The main account is never a destination-sync subject: this flow
@@ -254,6 +258,13 @@ async def handle_joined_destination_group(
         store_ref = f"@{username.lower()}" if username else str(chat_id)
         title = (getattr(chat, "title", None) or username or f"chat {chat_id}")[:100]
 
+        # Never auto-register a monitored source (checked before any
+        # cascade join, so other accounts are not pulled into it).
+        if await db.run_async(db.get_supplier_by_chat, chat_id=chat_id) or (
+            username
+            and await db.run_async(db.get_supplier_by_chat, username=username)
+        ):
+            return False
         existing = await db.run_async(
             db.find_destination, store_ref,
             peer_id=chat_id, username=username,
@@ -395,13 +406,16 @@ async def handle_joined_destination_group(
 
 
 async def sync_destinations_from_forward_client(
-    forward_client: TelegramClient, bot_client: Optional[TelegramClient] = None
+    forward_client: TelegramClient, bot_client: Optional[TelegramClient] = None,
+    *, respect_toggle: bool = False,
 ) -> int:
     """Auto-sync groups/supergroups the forward account has joined into destinations.
 
     Ensures that when the second account joins groups, they are automatically
     registered as active destinations so publications are forwarded to them.
     """
+    if respect_toggle and not db.auto_discover_enabled():
+        return 0
     newly_added = 0
     import admin_bot as _ab
     import services.forwarders_manager as _fwd_mgr
@@ -437,7 +451,10 @@ async def sync_destinations_from_forward_client(
             if store_ref in existing or str(chat_id) in existing:
                 continue
 
-            added = await handle_joined_destination_group(forward_client, entity, bot_client)
+            added = await handle_joined_destination_group(
+                forward_client, entity, bot_client,
+                force=not respect_toggle,
+            )
             if added:
                 existing[store_ref] = {"chat_id": store_ref}
                 existing[str(chat_id)] = {"chat_id": str(chat_id)}
@@ -475,6 +492,10 @@ async def forwarding_worker(
         getattr(m, "FORWARD_RECONCILE_INTERVAL_SECONDS", 60) or 60
     )
     last_reconcile = 0.0
+    last_discover = 0.0
+    discover_interval = float(
+        getattr(m, "DESTINATION_DISCOVER_INTERVAL_SECONDS", 1800) or 1800
+    )
     while not stop_event.is_set():
         try:
             # F7/F8/F21 reconciliation sweeper: queue missing fan-out rows
@@ -498,6 +519,21 @@ async def forwarding_worker(
                         logger.info("Forwarding reconciliation: %s", counts)
                 except Exception:
                     logger.exception("Forwarding reconciliation failed")
+            # Periodic auto-discovery (existing sync flow): groups a
+            # forwarder joined while no ChatAction fired get registered
+            # if at least one forwarder can write there.
+            if now_mono - last_discover >= discover_interval:
+                last_discover = now_mono
+                try:
+                    for fc in list(m.forward_clients_pool):
+                        if fc and fc is not client and (
+                            not hasattr(fc, "is_connected") or fc.is_connected()
+                        ):
+                            await sync_destinations_from_forward_client(
+                                fc, bot_client, respect_toggle=True
+                            )
+                except Exception:
+                    logger.exception("Destination auto-discovery failed")
             await m._drain_forward_queue(client, forward_client, bot_client=bot_client)
         except asyncio.CancelledError:
             raise

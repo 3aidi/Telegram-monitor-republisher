@@ -320,6 +320,18 @@ async def handle(bot, event, data_str):
         await ab._message_delete_send(event, text, buttons=buttons, parse_mode="html")
         return True
 
+    if data_str == "destdiscover:toggle":
+        enabled = not ab.db.auto_discover_enabled()
+        await ab.db.run_async(ab.db.set_auto_discover_enabled, enabled)
+        await event.answer(f"Auto-Discover {'ON' if enabled else 'OFF'}")
+        destinations = await ab.db.run_async(ab.db.get_destination_health)
+        await ab._message_delete_send(
+            event, ab._destinations_menu_text(destinations),
+            buttons=ab._destinations_buttons(destinations),
+            parse_mode="markdown", rich_html=ab._destinations_rich(destinations),
+        )
+        return True
+
     if data_str == "destaddunresolved":
         state = ab._wizard_state.get(ab.ADMIN_USER_ID) or {}
         raw = (state.get("raw") or "").strip()

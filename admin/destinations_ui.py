@@ -232,6 +232,14 @@ def _destinations_buttons(destinations: List[dict], page: int = 0) -> List[List[
         buttons.append([Button.inline("⚙️ Manage Destinations", data="destmanage", style="primary")])
     buttons.append([Button.inline(ab.texts.BTN_ADD_DEST, data="destadd")])
     buttons.append([Button.inline("📊 Destination Health", data="desthealth:view")])
+    try:
+        discover_on = ab.db.auto_discover_enabled()
+    except Exception:
+        discover_on = True
+    buttons.append([Button.inline(
+        f"🔍 Auto-Discover: {'🟢 ON' if discover_on else '🔴 OFF'}",
+        data="destdiscover:toggle",
+    )])
     buttons.extend(_home_button_row())
     return buttons
 

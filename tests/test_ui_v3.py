@@ -88,7 +88,7 @@ class TestUiV3(unittest.TestCase):
     def test_destinations_nav_only_and_manage(self):
         dests = [{"id": 1, "chat_id": "@chan", "title": "Main", "active": 1}]
         labels = [b.text for r in dest_ui._destinations_buttons(dests) for b in r]
-        self.assertEqual(labels, ["⚙️ Manage Destinations", "➕ Add Destination", "📊 Destination Health", "🏠 Home"])
+        self.assertEqual(labels, ["⚙️ Manage Destinations", "➕ Add Destination", "📊 Destination Health", "🔍 Auto-Discover: 🟢 ON", "🏠 Home"])
         manage = [b.text for r in dest_ui._destinations_manage_buttons(dests) for b in r]
         self.assertIn("🟢 Main", manage)
 
