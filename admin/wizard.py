@@ -3,12 +3,98 @@
 import logging
 
 from telethon import Button, events
+from telethon.tl.types import (
+    MessageActionRequestedPeer,
+    MessageService,
+    PeerUser,
+    UpdateNewChannelMessage,
+    UpdateNewMessage,
+)
 
 import admin_bot as ab
 
 logger = logging.getLogger("admin_bot")
 
+
+class _SharedPeerEvent:
+    """Minimal event shim so _handle_shared_peer can reply to a picker pick.
+
+    The pick arrives as a raw service-message update, not a NewMessage
+    event, so there is no event.reply to reuse; route replies to the
+    admin chat through the bot client instead.
+    """
+
+    def __init__(self, bot, message):
+        self.client = bot
+        self.message = message
+        self.sender_id = ab.ADMIN_USER_ID
+
+    async def reply(self, text, **kwargs):
+        return await self.client.send_message(ab.ADMIN_USER_ID, text, **kwargs)
+
+
+def _shared_peer_sender_id(message):
+    for peer in (getattr(message, "from_id", None), getattr(message, "peer_id", None)):
+        if isinstance(peer, PeerUser):
+            return peer.user_id
+    return None
+
+
 def register(bot, check_admin):
+    @bot.on(events.Raw(types=(UpdateNewMessage, UpdateNewChannelMessage)))
+    async def handle_chat_picker_pick(update):
+        """Native chat-picker selection (Add Source/Destination/Main).
+
+        Telegram delivers the pick as a MessageService carrying
+        MessageActionRequestedPeer. Telethon's NewMessage builder drops
+        MessageService updates outright ("We don't care about
+        MessageService's here") and ChatAction does not cover this
+        action either, so this must listen to the raw update — the old
+        NewMessage branch never fired and picks vanished silently.
+        """
+        message = getattr(update, "message", None)
+        if not isinstance(message, MessageService):
+            return
+        action = getattr(message, "action", None)
+        if not isinstance(action, MessageActionRequestedPeer):
+            return
+        if getattr(message, "out", False):
+            return
+        if _shared_peer_sender_id(message) != ab.ADMIN_USER_ID:
+            logger.warning(
+                "Chat-picker pick from unauthorized sender %s ignored",
+                _shared_peer_sender_id(message),
+            )
+            return
+        from services.chat_picker import parse_shared_peer
+
+        event = _SharedPeerEvent(bot, message)
+        ab._wizard_state.pop(ab.ADMIN_USER_ID, None)
+        shared = parse_shared_peer(action)
+        if not shared:
+            logger.warning(
+                "Unparseable chat-picker pick: button_id=%s peers=%r",
+                getattr(action, "button_id", None), getattr(action, "peers", None),
+            )
+            await event.reply(
+                "⚠️ **Couldn't read that pick.** Please try Add again, "
+                "or type the @username / link manually.",
+                buttons=ab._home_keyboard(), parse_mode="markdown",
+            )
+            return
+        try:
+            await ab._handle_shared_peer(event, shared)
+        except Exception:
+            logger.exception(
+                "Chat-picker pick failed (purpose=%s raw_id=%s)",
+                shared.get("purpose"), shared.get("raw_id"),
+            )
+            await event.reply(
+                "⚠️ **Something went wrong adding that chat.** "
+                "It was not saved — please try again.",
+                buttons=ab._home_keyboard(), parse_mode="markdown",
+            )
+
     @bot.on(events.NewMessage())
     async def handle_header_capture(event):
         """Capture the admin's custom emoji as a new header.
@@ -114,16 +200,8 @@ def register(bot, check_admin):
             return
         state = ab._wizard_state.get(ab.ADMIN_USER_ID)
 
-        # Native chat-picker selection (service message, no text).
-        action = getattr(getattr(event, "message", None), "action", None)
-        if action is not None and type(action).__name__ == "MessageActionRequestedPeer":
-            from services.chat_picker import parse_shared_peer
-
-            shared = parse_shared_peer(action)
-            ab._wizard_state.pop(ab.ADMIN_USER_ID, None)
-            if shared:
-                await ab._handle_shared_peer(event, shared)
-            return
+        # Native chat-picker picks are service messages; NewMessage never
+        # delivers them. They are handled by handle_chat_picker_pick above.
 
         fwd = (
             getattr(event.message, "fwd_from", None)
