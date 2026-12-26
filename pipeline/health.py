@@ -134,8 +134,8 @@ _STUCK_ALERTED: Dict[str, float] = {}
 
 # DEST-HEALTH: how often the admin gets a destination-health DM. The first
 # report goes out as soon as something is actually wrong; after that it is
-# throttled to once a day so a permanently banned group cannot spam the admin.
-DEST_HEALTH_REPORT_SECONDS = 24 * 3600.0
+# throttled to every 12 hours so a permanently banned group cannot spam the admin.
+DEST_HEALTH_REPORT_SECONDS = 12 * 3600.0
 
 
 def _note_worker_failure(name: str) -> None:
@@ -209,7 +209,7 @@ from core.runtime import (
 
 
 async def _report_destination_health(bot_client: Optional[TelegramClient]) -> None:
-    """DM the admin a destination-health summary at most once per day."""
+    """DM the admin a destination-health summary at most every 12 hours."""
     if bot_client is None:
         return
     admin = _admin_chat_id()

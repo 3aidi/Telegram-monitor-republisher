@@ -494,7 +494,7 @@ async def forwarding_worker(
     last_reconcile = 0.0
     last_discover = 0.0
     discover_interval = float(
-        getattr(m, "DESTINATION_DISCOVER_INTERVAL_SECONDS", 1800) or 1800
+        getattr(m, "DESTINATION_DISCOVER_INTERVAL_SECONDS", 43200) or 43200
     )
     while not stop_event.is_set():
         try:

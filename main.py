@@ -186,6 +186,13 @@ FORWARD_RECONCILE_INTERVAL_SECONDS = get_float_env(
 FORWARD_STALE_CLAIM_GRACE_SECONDS = get_int_env(
     "FORWARD_STALE_CLAIM_GRACE_SECONDS", 300
 )
+# Periodic destination auto-discovery + auto-join check: inventory groups
+# forwarder accounts are in, register writable ones as destinations and
+# cascade-join the other forwarders. Every 12 hours (plus once at startup).
+# The main/admin account is never a sync subject.
+DESTINATION_DISCOVER_INTERVAL_SECONDS = get_float_env(
+    "DESTINATION_DISCOVER_INTERVAL_SECONDS", 43200
+)
 # Poison-row bound for approved publishes: exponential backoff between
 # attempts, then quarantine in the failed queue + admin alert.
 APPROVED_PUBLISH_MAX_ATTEMPTS = get_int_env("APPROVED_PUBLISH_MAX_ATTEMPTS", 5)
